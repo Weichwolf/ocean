@@ -30,13 +30,10 @@ def client_join(state, machine, handoff, phase):
 def verify(state, directory=False):
     limits = json.loads(POLICY.read_text())
     prepare_operator_client(state, ("arm_cli.py", "workplace_cli.py", "testdata/arm-contract.tsv"))
-    fixture = f"/tmp/ocean-workplace-{uuid4().hex[:12]}.secret"
-    if directory:
-        reference = state / "workplace-fixture"
-        if reference.exists():
-            fixture = reference.read_text().strip()
-        else:
-            reference.write_text(fixture + "\n")
+    reference = state / "workplace-fixture"
+    if not reference.exists():
+        reference.write_text(f"/tmp/ocean-workplace-{uuid4().hex[:12]}.secret\n")
+    fixture = reference.read_text().strip()
     args = ["python3", "-B", f"{CLIENT}/workplace_cli.py", "--settings", f"{CLIENT}/operator.secret",
             "--matrix", f"{CLIENT}/arm-contract.tsv", "--fixture", fixture,
             "--directory-deadline", str(limits["directoryReadyMilliseconds"]), "--phase"]

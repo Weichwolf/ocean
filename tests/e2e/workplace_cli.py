@@ -212,7 +212,6 @@ def exercise(settings, matrix, path, phase, directory_deadline=0, handoff=None, 
                 contract.command("group-delete", group)
                 if contract.command("group-exists", group) is not False:
                     raise RuntimeError("workplace resource group cleanup did not complete")
-            path.unlink()
             return {"removed": True}
         cross_read = load_matrix(matrix, "WORKPLACE-64")["workplace-foreign-group-get"]
         for role, contract in (("workplace", owner), ("neighbor", neighbor)):

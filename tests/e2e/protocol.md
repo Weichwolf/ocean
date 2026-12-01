@@ -552,6 +552,7 @@ with fresh CLI caches, creates the same resource group name in both
 subscriptions, and verifies the tenant-local properties and foreign
 read denials. Bootstrap must complete within 120 seconds. The phase
 deletes both test groups and produces credential-free result evidence.
+The same two tenant identities are used for the remaining cases.
 Use disposable region state because onboarding creates live test tenants.
 
 `WORKPLACE-65` creates the working tenant's private subnet and requests
