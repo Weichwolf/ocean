@@ -291,10 +291,13 @@ Geo placement and autoscaling require tenant authorization and per-farm
 capacity. Stateful takeover requires an acceptable recovery point and
 confirmed fencing before ownership moves.
 
-The lab has topology definitions for four farms of three nodes and for adding
-a fourth node to each farm. The network namespace probe exercises pairing
-over the native WireGuard mesh with independent lab quorums. The KVM
-topologies support full service outage and geo-scaling acceptance. Physical rack provisioning
+The KVM lab runs four separate three-voter regional quorums and adds a
+compute-only node per farm through first-boot certificate enrollment. The
+regional fault probe measures management recovery through a remaining local
+gateway. The network namespace probes exercise native WireGuard pairing,
+routed failover, and HTTPS edges that keep both DNS addresses usable after
+loss of an origin farm. Full service outage and geo-scaling acceptance runs
+on the KVM topologies. Physical rack provisioning
 adds a trusted hardware inventory, out-of-band management and unattended
 Debian installation to the demonstrated first-boot enrollment path. Physical
 qualification also covers fencing, independent infrastructure failure

@@ -23,6 +23,7 @@ type labOptions struct {
 	regional    string
 	small       string
 	scale       string
+	geo         string
 	domain      string
 	domainImage string
 	ipsec       string
@@ -108,7 +109,7 @@ func TestAcceptance(t *testing.T) {
 			"Image lock SHA-256": digest(filepath.Join(root, "tests", "e2e", "testdata", "images.lock.yaml")),
 		}}
 	for name, location := range map[string]string{"Regional lab state": options.regional, "Small lab state": options.small,
-		"Scale lab state": options.scale, "Domain join lab state": options.domain, "IPsec lab state": options.ipsec} {
+		"Scale lab state": options.scale, "Geo lab state": options.geo, "Domain join lab state": options.domain, "IPsec lab state": options.ipsec} {
 		if location != "" {
 			meta.Inputs[name] = location
 		}
@@ -255,6 +256,7 @@ func configureLab(root, profile string) labOptions {
 	options := labOptions{
 		regional: localPath(root, envOr("OCEAN_E2E_STATE", os.Getenv("LAB_STATE"))),
 		small:    localPath(root, os.Getenv("OCEAN_E2E_SMALL_STATE")), scale: localPath(root, os.Getenv("OCEAN_E2E_SCALE_STATE")),
+		geo:        localPath(root, os.Getenv("OCEAN_E2E_GEO_STATE")),
 		packageDeb: localPath(root, os.Getenv("OCEAN_E2E_PACKAGE")), backup: localPath(root, os.Getenv("OCEAN_E2E_ETCD_ARCHIVE")),
 		domain: localPath(root, os.Getenv("OCEAN_E2E_DOMAIN_STATE")), domainImage: localPath(root, os.Getenv("OCEAN_E2E_DEBIAN_IMAGE")),
 		ipsec:      localPath(root, os.Getenv("OCEAN_E2E_IPSEC_LAB_STATE")),
@@ -298,6 +300,8 @@ func selectCases(t *testing.T, profile string, catalog []harness.Case, explicit 
 		available = func(c harness.Case) bool { return c.ID == "FED-02" }
 	case "geo-ingress":
 		available = func(c harness.Case) bool { return c.ID == "FED-03" }
+	case "geo-kvm-quorums":
+		available = func(c harness.Case) bool { return c.ID == "FED-04" }
 	case "ipsec-gateway":
 		available = func(c harness.Case) bool { return c.ID == "IPSEC-01" }
 	case "ipsec-control":

@@ -47,6 +47,32 @@ overrides:
 
 The launcher checks requested memory for new guests against host `MemAvailable` and retains the memory headroom specified by `-reserve-mib`. The default is 2048 MiB. Record measured host headroom, CPU allocation, and disk use for acceptance runs. The lab provisions the guests, addresses, and network segments used by the protocol. Product readiness, quorum, join, and workload results come from the corresponding acceptance checks on a deployed ocean build.
 
+### Four-farm management and enrollment
+
+Start `geo-4x3` in a new private state directory. Deploy a regional
+management stack for each farm and supply the pinned etcd archive. Each
+deployment creates independent peer, client, and ingress trust roots, a
+three-voter quorum, and the farm's management address and DNS servers.
+
+```sh
+make deb-agent
+./bin/ocean-lab up -state "$OCEAN_LAB_STATE" -profile lab/profiles/geo-4x3.yaml -image "$OCEAN_LAB_IMAGE"
+for farm in 1 2 3 4; do
+  python3 -B lab/region.py --state "$OCEAN_LAB_STATE" --etcd-archive "$OCEAN_ETCD_ARCHIVE" --farm "$farm" || exit 1
+done
+OCEAN_E2E_PROFILE=geo-kvm-quorums OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  OCEAN_E2E_PACKAGE="$PWD/bin/ocean-agent_0.1.0~dev12_amd64.deb" \
+  go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+The acceptance probe approves the planned MAC and IPv4 of each fourth
+node before starting it. These four compute-only guests install the agent
+from their private NoCloud seeds and redeem distinct enrollment credentials
+against their respective regions. It records the original and expanded
+QEMU topologies, voter identities, and management recovery after an active
+gateway loses power. The lab ends with all 16 Ocean nodes available for the
+remaining geo integration checks. [Acceptance protocol](../tests/e2e/protocol.md#four-farm-kvm-quorums)
+
 ## Farm federation over WireGuard
 
 Run one `ocean-federation` instance per gateway path. Each instance listens

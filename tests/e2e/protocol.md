@@ -48,6 +48,7 @@ Keep workload source and runtime configuration beside each Containerfile. Keep l
 | `farm-pairing` | Exercise authenticated farm pairs, allowed routes and path loss over native WireGuard with four local quorums |
 | `farm-routing` | Exercise BGP and BFD route failover and application traffic on both native WireGuard paths |
 | `geo-ingress` | Exercise both public HTTPS edges with fresh and cached DNS after one origin farm loses both WireGuard paths |
+| `geo-kvm-quorums` | Expand four independent three-voter KVM farms by enrolling a fourth worker and verify management gateway recovery |
 | `ipsec-gateway` | Check IKEv2 peer authentication, routed traffic, forwarding expiry, and cleanup in a disposable Debian KVM guest |
 | `ipsec-control` | Check regional VPN reservations, assignment authorization, status freshness, and teardown against real etcd |
 | `ipsec-profile` | Create and remove VPN resources with stock Azure CLI and verify the installed gateway worker against a native strongSwan peer |
@@ -118,6 +119,19 @@ response from the surviving origin, and failed probes per client. A separate
 check presents an origin certificate with the wrong service name and expects
 HTTP 503. The geo KVM profiles and independent-site gate cover the full
 workload and farm acceptance.
+
+### Four-farm KVM quorums
+
+Prepare the running `geo-4x3` lab and its four regional management stacks.
+`FED-04` transitions this disposable state directory to `geo-4x4`. It creates
+the private enrollment manifest for each new node, starts the approved
+guests together, then waits for local agent readiness and matches each
+registration to the atomic credential redemption in the corresponding
+quorum. Start from a fresh 4×3 state for a repeat run. The final fault probe
+stops each farm's active management gateway and restores it after measuring
+HTTPS recovery and checking both surviving voters. The evidence includes
+running QEMU topology, trust-root fingerprints, cluster and voter identities,
+worker registration and gateway recovery. [Lab preparation](../../lab/README.md#four-farm-management-and-enrollment)
 
 ### Other profile probes
 
