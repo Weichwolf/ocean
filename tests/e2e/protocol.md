@@ -44,6 +44,7 @@ Keep workload source and runtime configuration beside each Containerfile. Keep l
 | --- | --- |
 | `single-farm-3` | Smoke tests, automatic enrollment, management quorum, and local service checks |
 | `scale-16` | Sixteen small nodes, mixed RAM and CPU profiles, placement, and worker drain |
+| `development-load` | Measure the unmodified Azure CLI, concurrent provisioning, external workload traffic, quotas, tenant isolation, and telemetry under a declared regional load |
 | `geo-4x3` | Four independent KVM farms with native WireGuard pairing, routed TLS and origin farm failure |
 | `geo-4x4` | Repeat integrated mesh and service failure checks with four additional enrolled nodes |
 | `geo-continuity` | Repeat the customer and mesh faults before and after first-boot enrollment on the same four-farm lab |
@@ -377,6 +378,40 @@ disposable store. Run `PROFILE-03` through `cost-management` against the
 prepared regional lab. The latter records the pinned CLI version, measured
 source quantities, rate schedule, typed cost results and isolation outcomes.
 [Cost Management lab guide](../../lab/README.md#cost-management)
+
+### Development platform load
+
+Run `PROD-02` with `development-load` on the disposable `storage-ha`
+deployment. The versioned [development profile](testdata/development-profile.json)
+sets the pass limits before execution. The prepared topology has a
+three-voter management quorum, an independent telemetry quorum, two
+Keycloak replicas with replicated PostgreSQL, two ingress roles, two
+enrolled compute and storage workers, three Ceph replicas, and external
+observer networks. [Lab preparation](../../lab/README.md#development-platform-load)
+
+```sh
+OCEAN_E2E_PROFILE=development-load OCEAN_E2E_STATE="$OCEAN_LAB_STATE" \
+  go test -tags=e2e -count=1 -v -timeout=15m ./tests/e2e -run '^TestAcceptance$'
+```
+
+Azure CLI 2.93.0 creates three distinct ACI groups and a native Node.js
+Function in overlapping time windows using pre-staged images. One external client sends HTTP to
+a public ACI endpoint and another sends keyed HTTPS to the Function
+through the Application Gateway. Each issues four requests per second
+for 45 seconds. The pass bounds are 3.7 successful requests per second,
+zero errors, at most 1,000 ms p95 and at most 4,000 ms per request, including
+dispatch delay. The probe verifies both response payloads. An unkeyed
+Function invocation must be denied.
+
+During the shared load window, the CLI creates a fourth ACI group,
+reaches the 1,000 millicore subscription ceiling, rejects the next
+creation with `QuotaExceeded`, and denies foreign reads of both workload
+types. Each provision must finish in at most 120 seconds. The CLI read
+p95 includes client startup and may take at most 5,000 ms per workload.
+Scoped Azure Monitor CPU and memory samples and the successful Function
+request counts must be available within 60 seconds of the end of the
+combined load. The probe deletes the fixtures and checks released ACI
+quota. The report and TSV record the measured results and pass limits.
 
 ### Rack inventory and DNS
 

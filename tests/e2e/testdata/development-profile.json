@@ -1,0 +1,12 @@
+{
+  "steadySeconds": 45,
+  "requestsPerSecondPerWorkload": 4,
+  "httpWorkersPerWorkload": 4,
+  "minimumThroughputPerWorkload": 3.7,
+  "maxRequestErrors": 0,
+  "httpP95Milliseconds": 1000,
+  "httpMaxMilliseconds": 4000,
+  "apiReadP95Milliseconds": 5000,
+  "maxProvisionMilliseconds": 120000,
+  "telemetryDelayMilliseconds": 60000
+}

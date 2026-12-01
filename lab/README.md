@@ -3120,6 +3120,30 @@ Azure CLI 2.93.0 attempts an automatic log configuration write after a
 failed ZIP activation. Ocean explicitly rejects the unsupported write
 and includes the recorded deployment failure in the response.
 
+### Development platform load
+
+Use a new `storage-ha` state to qualify the regional data and control planes
+under concurrent load. The preparer installs the pinned Azure CLI on the
+operator guest and configures the regional management stack, Keycloak,
+PostgreSQL, Ceph, Application Gateway, OCI Function registry, and independent
+telemetry store. It uses the existing approval and enrollment flow for
+the compute workers and ingress hosts. A local registry port can be
+assigned with `--registry-port`.
+
+```sh
+make build deb-agent
+bin/ocean-lab up -state "$OCEAN_LAB_STATE" -profile lab/profiles/storage-ha.yaml -image "$OCEAN_LAB_IMAGE"
+python3 -B lab/prepare_qualification.py --state "$OCEAN_LAB_STATE" \
+  --etcd "$OCEAN_ETCD_ARCHIVE" --keycloak "$OCEAN_KEYCLOAK_ARCHIVE" \
+  --azure-cli "$OCEAN_AZURE_CLI_DEB" --package "$OCEAN_AGENT_DEB"
+OCEAN_E2E_PROFILE=development-load OCEAN_E2E_STATE="$OCEAN_LAB_STATE" \
+  go test -tags=e2e -count=1 -v -timeout=15m ./tests/e2e -run '^TestAcceptance$'
+```
+
+The profile runs on the development host using separate KVM guests and
+native services. Use the [development load acceptance protocol](../tests/e2e/protocol.md#development-platform-load)
+for the declared workload mix and limits.
+
 ### Regional observability
 
 Use the regional lab with installed compute agents, replicated storage, and the
