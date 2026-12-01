@@ -23,13 +23,17 @@ type labOptions struct {
 	regional    string
 	small       string
 	scale       string
+	geo         string
+	geoTopology string
 	domain      string
 	domainImage string
+	ipsec       string
 	sambaImage  string
 	adcliImage  string
 	packageDeb  string
 	backup      string
 	phaseOne    bool
+	rackSite    bool
 }
 
 func TestAcceptanceMatrix(t *testing.T) {
@@ -106,7 +110,8 @@ func TestAcceptance(t *testing.T) {
 			"Acceptance matrix SHA-256": digest(filepath.Join(root, "acceptance.tsv")), "CLI contract SHA-256": digest(contractFile),
 			"Image lock SHA-256": digest(filepath.Join(root, "tests", "e2e", "testdata", "images.lock.yaml")),
 		}}
-	for name, location := range map[string]string{"Regional lab state": options.regional, "Small lab state": options.small, "Scale lab state": options.scale, "Domain join lab state": options.domain} {
+	for name, location := range map[string]string{"Regional lab state": options.regional, "Small lab state": options.small,
+		"Scale lab state": options.scale, "Geo lab state": options.geo, "Domain join lab state": options.domain, "IPsec lab state": options.ipsec} {
 		if location != "" {
 			meta.Inputs[name] = location
 		}
@@ -253,13 +258,18 @@ func configureLab(root, profile string) labOptions {
 	options := labOptions{
 		regional: localPath(root, envOr("OCEAN_E2E_STATE", os.Getenv("LAB_STATE"))),
 		small:    localPath(root, os.Getenv("OCEAN_E2E_SMALL_STATE")), scale: localPath(root, os.Getenv("OCEAN_E2E_SCALE_STATE")),
+		geo: localPath(root, os.Getenv("OCEAN_E2E_GEO_STATE")), geoTopology: "geo-4x4",
 		packageDeb: localPath(root, os.Getenv("OCEAN_E2E_PACKAGE")), backup: localPath(root, os.Getenv("OCEAN_E2E_ETCD_ARCHIVE")),
 		domain: localPath(root, os.Getenv("OCEAN_E2E_DOMAIN_STATE")), domainImage: localPath(root, os.Getenv("OCEAN_E2E_DEBIAN_IMAGE")),
+		ipsec:      localPath(root, os.Getenv("OCEAN_E2E_IPSEC_LAB_STATE")),
 		sambaImage: os.Getenv("OCEAN_E2E_SAMBA_IMAGE"),
 		adcliImage: os.Getenv("OCEAN_E2E_ADCLI_IMAGE"),
 		phaseOne:   profile == "phase-one",
+		rackSite:   profile == "rack-site",
 	}
 	switch profile {
+	case "geo-4x3", "geo-4x4":
+		options.geoTopology = profile
 	case "single-farm-3":
 		if options.small == "" {
 			options.small = options.regional
@@ -287,8 +297,48 @@ func selectCases(t *testing.T, profile string, catalog []harness.Case, explicit 
 		available = func(c harness.Case) bool { return slices.Contains(small, c.ID) }
 	case "scale-16":
 		available = func(c harness.Case) bool { return c.ID == "LAB-02" }
-	case "geo-4x3", "geo-4x4":
-		available = func(c harness.Case) bool { return c.ID == "PROFILE-04" || c.ID == "PROFILE-06" }
+	case "rack-inventory":
+		available = func(c harness.Case) bool { return c.ID == "RACK-01" }
+	case "rack-install":
+		available = func(c harness.Case) bool { return c.ID == "RACK-01" || c.ID == "RACK-02" || c.ID == "PROD-03" }
+	case "rack-site":
+		available = func(c harness.Case) bool { return c.ID == "PROD-03" }
+	case "geo-4x3":
+		available = func(c harness.Case) bool { return c.ID == "FED-05" }
+	case "geo-4x4":
+		available = func(c harness.Case) bool { return c.ID == "PROFILE-06" || c.ID == "FED-05" }
+	case "geo-continuity":
+		available = func(c harness.Case) bool { return c.ID == "PROFILE-04" }
+	case "farm-pairing":
+		available = func(c harness.Case) bool { return c.ID == "FED-01" }
+	case "farm-routing":
+		available = func(c harness.Case) bool { return c.ID == "FED-02" }
+	case "geo-ingress":
+		available = func(c harness.Case) bool { return c.ID == "FED-03" }
+	case "geo-kvm-quorums":
+		available = func(c harness.Case) bool { return c.ID == "FED-04" }
+	case "geo-placement":
+		available = func(c harness.Case) bool { return c.ID == "FED-06" }
+	case "geo-arm":
+		available = func(c harness.Case) bool { return c.ID == "FED-07" }
+	case "geo-recovery-authority":
+		available = func(c harness.Case) bool { return c.ID == "FED-08" }
+	case "geo-autoscale":
+		available = func(c harness.Case) bool { return c.ID == "PROFILE-06" }
+	case "ipsec-gateway":
+		available = func(c harness.Case) bool { return c.ID == "IPSEC-01" }
+	case "ipsec-control":
+		available = func(c harness.Case) bool { return c.ID == "IPSEC-02" }
+	case "ipsec-profile":
+		available = func(c harness.Case) bool { return c.ID == "PROFILE-01" }
+	case "functions-zip-foundation":
+		available = func(c harness.Case) bool { return strings.HasPrefix(c.ID, "ZIP-") }
+	case "functions-zip-slots":
+		available = func(c harness.Case) bool { return c.ID == "PROFILE-02" }
+	case "cost-management-foundation":
+		available = func(c harness.Case) bool { return c.ID == "COST-01" }
+	case "cost-management":
+		available = func(c harness.Case) bool { return c.ID == "PROFILE-03" }
 	case "domain-join":
 		available = func(c harness.Case) bool {
 			return slices.Contains([]string{"WORKPLACE-01", "WORKPLACE-02", "WORKPLACE-03"}, c.ID)
@@ -396,7 +446,7 @@ func probe(name, state, variable, script string, cases, proof []string, args ...
 		return step
 	}
 	profiles := map[string]string{"OCEAN_E2E_STATE": "storage-ha", "OCEAN_E2E_SMALL_STATE": "single-farm-3", "OCEAN_E2E_SCALE_STATE": "scale-16",
-		"OCEAN_E2E_DOMAIN_STATE": "domain-join"}
+		"OCEAN_E2E_DOMAIN_STATE": "domain-join", "OCEAN_E2E_IPSEC_LAB_STATE": "single-farm-3"}
 	step.LabState, step.LabProfile = state, profiles[variable]
 	step.Command = append([]string{"python3", "-B", filepath.Join("lab", script), "--state", state}, args...)
 	for _, filename := range proof {

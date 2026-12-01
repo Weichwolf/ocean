@@ -11,14 +11,14 @@ import uuid
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from region import ARM, DEST, NODES, OPERATOR, etcdctl, eventually, ssh, upload
+from region import DEFAULT_FARM, DEST, NODES, OPERATOR, etcdctl, eventually, ssh, upload
 from verify_identity import CLIENT
 from verify_onboarding import prepare_operator_client
 
 
-def wait_api(state, node):
+def wait_api(state, node, farm=DEFAULT_FARM):
     eventually(lambda: ssh(state, node, f"curl -fsS --max-time 3 --cacert {DEST}/pki/ingress-ca.pem "
-                                       f"--resolve {ARM}:8443:{NODES[node]} https://{ARM}:8443/readyz"), 30)
+                                       f"--resolve {farm.arm}:8443:{farm.nodes[node]} https://{farm.arm}:8443/readyz"), 30)
 
 
 def configure(state, node, config):

@@ -19,13 +19,19 @@ topology, workload paths, and availability profiles.
 - **HTTP Functions.** Deploy Linux Functions v4 from an OCI image and manage
   plans, app settings, lifecycle, and function keys. Java 21 is the end-to-end
   reference workload. Node.js 22 is exercised by the Insights tests.
+  The optional Node.js 22 ZIP profile publishes prebuilt packages over
+  authenticated SCM and promotes releases through a named staging slot.
+  [ZIP and slot acceptance](lab/README.md#regional-zip-and-slot-acceptance)
 - **Networking.** Create IPv4 virtual networks, subnets, firewall rules,
   public IPs, HTTPS ingress with Application Gateway, and fixed egress with NAT
   Gateway. Connect on-premises networks over redundant WireGuard gateways.
-  Preview and apply the supported network-only Bicep template.
+  Preview and apply the supported network-only Bicep template. The optional
+  route-based IPsec profile implements selected `az network` gateway and
+  site-to-site connection commands. [IPsec profile](lab/README.md#regional-ipsec-reservations)
 - **Operations.** View inventory, health, logs and audit events, measured
   resource usage, enforced quotas, and selected Azure Monitor and Application
-  Insights metrics and queries.
+  Insights metrics and queries. The optional Cost Management profile applies
+  regional tariffs to measured CPU and memory. [Cost Management profile](lab/README.md#cost-management)
 - **Regional resilience.** Enroll Debian hosts with per-host mTLS, place
   fixed-count or locally autoscaled replicas on separate nodes, and fail over the
   management endpoint across redundant gateways backed by three etcd voters.

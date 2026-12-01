@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Weichwolf/ocean/internal/costmanagement"
 	"github.com/Weichwolf/ocean/internal/desktop"
 	"github.com/Weichwolf/ocean/internal/identity"
 	"github.com/Weichwolf/ocean/internal/smb"
@@ -23,19 +24,23 @@ type Server struct {
 	Origin              string
 	Location            string
 	Authenticate        func(context.Context, *http.Request) (identity.ARMPrincipal, error)
+	AuthenticateSCM     func(context.Context, *http.Request) (identity.ARMPrincipal, error)
 	AuthenticateDesktop func(context.Context, *http.Request) (identity.DesktopPrincipal, error)
 	Groups              GroupStore
 	Roles               RoleStore
 	Operations          OperationStore
 	Monitor             MonitorStore
+	CostManagement      CostManagementStore
 	Inventory           InventoryStore
 	Networks            NetworkStore
 	Deployments         NetworkDeploymentStore
 	GatewayDeployments  ApplicationGatewayDeploymentStore
+	VPN                 VPNStore
 	SiteConnections     SiteConnectionStore
 	Containers          ContainerGroupStore
 	VirtualMachines     VirtualMachineStore
 	ReplicaSets         ReplicaSetStore
+	GeoReplicaSets      GeoReplicaSetStore
 	Storage             StorageStore
 	SMBShares           SMBStore
 	Desktops            DesktopStore
@@ -44,7 +49,10 @@ type Server struct {
 	DesktopNative       DesktopNativeStore
 	FunctionPlans       bool
 	Functions           FunctionStore
+	FunctionPackages    FunctionPackageDeployments
+	FunctionSlots       FunctionSlotStore
 	FunctionDomain      string
+	FunctionSCMDomain   string
 	FunctionRegistry    string
 	StorageSuffix       string
 	PrincipalExists     func(context.Context, string, string, string) (bool, error)
@@ -70,6 +78,9 @@ func parseRoute(segments []string) armRoute {
 		return armRoute{collection: "inventory"}
 	}
 	if len(segments) == 5 && strings.EqualFold(segments[2], "providers") {
+		if strings.EqualFold(strings.Join(segments[3:], "/"), costmanagement.Type) {
+			return armRoute{collection: "costQuery"}
+		}
 		if route, ok := storageRoute("", segments[3:]); ok {
 			return route
 		}
@@ -106,6 +117,9 @@ func parseRoute(segments []string) armRoute {
 			return armRoute{collection: "inventory", group: group}
 		}
 		if len(segments) >= 7 && strings.EqualFold(segments[4], "providers") {
+			if len(segments) == 7 && strings.EqualFold(strings.Join(segments[5:], "/"), costmanagement.Type) {
+				return armRoute{collection: "costQuery", group: group}
+			}
 			if len(segments) == 9 && strings.EqualFold(segments[5]+"/"+segments[6], DesktopType) {
 				switch strings.ToLower(segments[8]) {
 				case "authorize":
@@ -127,6 +141,9 @@ func parseRoute(segments []string) armRoute {
 			}
 			if len(segments) == 8 && strings.EqualFold(strings.Join(segments[5:7], "/"), workload.ReplicaSetType) {
 				return armRoute{collection: "replicaSet", group: group, name: segments[7]}
+			}
+			if len(segments) == 8 && strings.EqualFold(strings.Join(segments[5:7], "/"), workload.GeoReplicaSetType) {
+				return armRoute{collection: "geoReplicaSet", group: group, name: segments[7]}
 			}
 			if route, ok := functionSiteRoute(group, segments[5:]); ok {
 				return route
@@ -197,6 +214,11 @@ func networkRoute(group string, path []string) (armRoute, bool) {
 			return route, false
 		}
 		route.collection = "applicationGateway"
+	case "virtualnetworkgateways", "localnetworkgateways", "connections":
+		if group == "" {
+			return route, false
+		}
+		route.collection = "vpn"
 	default:
 		return route, false
 	}
@@ -207,6 +229,10 @@ func networkRoute(group string, path []string) (armRoute, bool) {
 // Handler serves ARM routes over the same ingress as identity and discovery.
 func (s Server) Handler(fallback http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if app, ok := s.functionSCMHost(r.Host); ok {
+			s.functionSCM(w, r, app)
+			return
+		}
 		if r.URL.Path == desktop.NativeAdmissionPath && strings.EqualFold(r.Host, strings.TrimPrefix(s.Origin, "https://")) {
 			s.desktopNativeAdmission(w, r)
 			return
@@ -256,7 +282,7 @@ func (s Server) Handler(fallback http.Handler) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
-		principal, ok := s.subscriptionPrincipal(ctx, w, r, segments[1])
+		principal, ok := subscriptionPrincipal(ctx, w, r, segments[1], s.Authenticate)
 		if !ok {
 			return
 		}
@@ -286,10 +312,14 @@ func (s Server) Handler(fallback http.Handler) http.Handler {
 			s.network(ctx, w, r, scope, principal.Subject, reader, route.group, route.name)
 		case "applicationGateway":
 			s.applicationGatewayResource(ctx, w, r, scope, principal.Subject, reader, route.group, route.name)
+		case "vpn":
+			s.vpnResource(ctx, w, r, scope, principal.Subject, reader, route.group, route.name)
 		case "resourceLogs":
 			s.resourceLogs(ctx, w, r, scope, reader, ResourceAddress{Group: route.group, Path: route.name})
 		case "activityLog", "regionUsage", "resourceHealth", "workloadMetrics":
 			s.monitor(ctx, w, r, scope, reader, route)
+		case "costQuery":
+			s.costQuery(ctx, w, r, scope, route.group, reader)
 		case "functionSite":
 			s.functionSite(ctx, w, r, scope, principal.Subject, reader, route.group, route.name)
 		case "functionPlan":
@@ -304,6 +334,8 @@ func (s Server) Handler(fallback http.Handler) http.Handler {
 			s.personalDesktop(ctx, w, r, scope, principal.Subject, reader, route.group, route.name)
 		case "replicaSet":
 			s.replicaSet(ctx, w, r, scope, principal.Subject, reader, route.group, route.name)
+		case "geoReplicaSet":
+			s.geoReplicaSet(ctx, w, r, scope, principal.Subject, reader, route.group, route.name)
 		case "containerGroup":
 			s.containerGroup(ctx, w, r, scope, principal.Subject, reader, route.group, route.name)
 		case "virtualMachine":
@@ -328,7 +360,7 @@ func (s Server) Handler(fallback http.Handler) http.Handler {
 
 func (s Server) authorizeReader(ctx context.Context, w http.ResponseWriter, r *http.Request, scope SubscriptionScope, route armRoute, subject string) bool {
 	read := r.Method == http.MethodGet || r.Method == http.MethodHead
-	networkResource := route.collection == "network" || route.collection == "securityGroup" || route.collection == "egress"
+	networkResource := route.collection == "network" || route.collection == "securityGroup" || route.collection == "egress" || route.collection == "vpn"
 	functionRead := route.collection == "functionSite" && !strings.Contains(strings.ToLower(route.name), "/keys")
 	if functionRead && r.Method == http.MethodPost && strings.HasSuffix(strings.ToLower(route.name), "/publishxml") {
 		return true // The handler applies group scope and returns only the OCI deployment method.
@@ -336,7 +368,10 @@ func (s Server) authorizeReader(ctx context.Context, w http.ResponseWriter, r *h
 	if route.collection == "resourceLogs" && r.Method == http.MethodPost {
 		return true // Log queries apply the group grant in the same store read.
 	}
-	if read && (route.collection == "replicaSet" || route.collection == "workloadMetrics" || route.collection == "resourceHealth" || route.collection == "activityLog" ||
+	if route.collection == "costQuery" && route.group != "" && r.Method == http.MethodPost {
+		return true // The handler checks the explicit resource group grant.
+	}
+	if read && (route.collection == "replicaSet" || route.collection == "geoReplicaSet" || route.collection == "workloadMetrics" || route.collection == "resourceHealth" || route.collection == "activityLog" ||
 		route.collection == "groups" || route.collection == "inventory" || route.collection == "resource" || route.collection == "deployment" || networkResource || route.collection == "containerGroup" || route.collection == "virtualMachine" || route.collection == "storageAccount" || route.collection == "functionPlan" || functionRead ||
 		route.collection == "smbShare" || route.collection == "personalDesktop" || route.collection == "roleassignments" && route.group != "") {
 		return true // Scoped reads apply the grant in the same store operation as the resource read.
@@ -404,6 +439,10 @@ func (s Server) authorizeReader(ctx context.Context, w http.ResponseWriter, r *h
 		if route.collection == "egress" {
 			action = egressAction(r.Method, egressResourceType(strings.Split(route.name, "/")[1]))
 		}
+		if route.collection == "vpn" {
+			kind, _ := vpnResourceType(strings.Split(route.name, "/")[1])
+			action = egressAction(r.Method, kind)
+		}
 		event := AuditEvent{Time: time.Now().UTC(), Actor: subject, Action: action, Target: r.URL.Path, Outcome: "Denied"}
 		if err := s.Roles.RecordAudit(ctx, scope, event); err != nil {
 			unavailable(w)
@@ -414,8 +453,9 @@ func (s Server) authorizeReader(ctx context.Context, w http.ResponseWriter, r *h
 	return false
 }
 
-func (s Server) subscriptionPrincipal(ctx context.Context, w http.ResponseWriter, r *http.Request, subscription string) (identity.ARMPrincipal, bool) {
-	principal, err := s.Authenticate(ctx, r)
+func subscriptionPrincipal(ctx context.Context, w http.ResponseWriter, r *http.Request, subscription string,
+	authenticate func(context.Context, *http.Request) (identity.ARMPrincipal, error)) (identity.ARMPrincipal, bool) {
+	principal, err := authenticate(ctx, r)
 	if err != nil {
 		if errors.Is(err, identity.ErrInvalidARMToken) {
 			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)

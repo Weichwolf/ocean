@@ -42,6 +42,7 @@ func (r *Region) DeleteGroup(ctx context.Context, scope arm.SubscriptionScope, n
 	containers := r.containerPrefix(scope, name)
 	accounts := r.storageAccountsPrefix(scope, name)
 	replicaSets := r.replicaSetsPrefix(scope, name)
+	geoSets := r.geoReplicaSetsPrefix(scope, name)
 	vms := r.vmPrefix(scope, name)
 	smbShares := r.smbGroupPrefix(scope, name)
 	for range 8 {
@@ -51,7 +52,8 @@ func (r *Region) DeleteGroup(ctx context.Context, scope arm.SubscriptionScope, n
 			clientv3.OpGet(accounts, clientv3.WithPrefix(), clientv3.WithLimit(1), clientv3.WithKeysOnly()),
 			clientv3.OpGet(replicaSets, clientv3.WithPrefix(), clientv3.WithLimit(1), clientv3.WithKeysOnly()),
 			clientv3.OpGet(vms, clientv3.WithPrefix(), clientv3.WithLimit(1), clientv3.WithKeysOnly()),
-			clientv3.OpGet(smbShares, clientv3.WithPrefix(), clientv3.WithLimit(1), clientv3.WithKeysOnly())).Commit()
+			clientv3.OpGet(smbShares, clientv3.WithPrefix(), clientv3.WithLimit(1), clientv3.WithKeysOnly()),
+			clientv3.OpGet(geoSets, clientv3.WithPrefix(), clientv3.WithLimit(1), clientv3.WithKeysOnly())).Commit()
 		if err != nil {
 			return nil, err
 		}
@@ -73,7 +75,8 @@ func (r *Region) DeleteGroup(ctx context.Context, scope arm.SubscriptionScope, n
 		}
 		if len(snapshot.Responses[2].GetResponseRange().Kvs) != 0 || len(snapshot.Responses[3].GetResponseRange().Kvs) != 0 ||
 			len(snapshot.Responses[4].GetResponseRange().Kvs) != 0 || len(snapshot.Responses[5].GetResponseRange().Kvs) != 0 ||
-			len(snapshot.Responses[6].GetResponseRange().Kvs) != 0 || len(snapshot.Responses[7].GetResponseRange().Kvs) != 0 {
+			len(snapshot.Responses[6].GetResponseRange().Kvs) != 0 || len(snapshot.Responses[7].GetResponseRange().Kvs) != 0 ||
+			len(snapshot.Responses[8].GetResponseRange().Kvs) != 0 {
 			return nil, arm.ErrGroupInUse
 		}
 		item := groups[0]
@@ -93,6 +96,7 @@ func (r *Region) DeleteGroup(ctx context.Context, scope arm.SubscriptionScope, n
 		opKey := r.operationKey(scope, op.ID)
 		queueKey := r.pendingPrefix() + op.ID
 		result, err := r.client.Txn(ctx).If(clientv3.Compare(clientv3.ModRevision(groupKey), "=", item.ModRevision),
+			clientv3.Compare(clientv3.Version(geoSets), "=", 0).WithPrefix(),
 			clientv3.Compare(clientv3.Version(bindings), "=", 0).WithPrefix(), clientv3.Compare(clientv3.Version(containers), "=", 0).WithPrefix(),
 			clientv3.Compare(clientv3.Version(accounts), "=", 0).WithPrefix(), clientv3.Compare(clientv3.Version(replicaSets), "=", 0).WithPrefix(),
 			clientv3.Compare(clientv3.Version(vms), "=", 0).WithPrefix(), clientv3.Compare(clientv3.Version(smbShares), "=", 0).WithPrefix(),
@@ -185,6 +189,7 @@ func (r *Region) completeGroupDeletion(ctx context.Context, scope arm.Subscripti
 				clientv3.Compare(clientv3.Version(r.containerPrefix(scope, op.Group)), "=", 0).WithPrefix(),
 				clientv3.Compare(clientv3.Version(r.storageAccountsPrefix(scope, op.Group)), "=", 0).WithPrefix(),
 				clientv3.Compare(clientv3.Version(r.replicaSetsPrefix(scope, op.Group)), "=", 0).WithPrefix(),
+				clientv3.Compare(clientv3.Version(r.geoReplicaSetsPrefix(scope, op.Group)), "=", 0).WithPrefix(),
 				clientv3.Compare(clientv3.Version(r.smbGroupPrefix(scope, op.Group)), "=", 0).WithPrefix())
 			poolConditions, poolChanges, err := r.releaseGroupPublicIPs(ctx, scope, op.Group)
 			if err != nil {
@@ -220,8 +225,9 @@ func decodeOperation(data []byte, id string) (*arm.Operation, error) {
 	}
 	switch operation.Kind {
 	case deleteResourceGroup, createApplicationGateway, deleteApplicationGateway, createSiteConnection, deleteSiteConnection,
+		createIPsecGateway, deleteIPsecGateway, createIPsecConnection, deleteIPsecConnection,
 		createContainer, startContainer, stopContainer, restartContainer, deleteContainer, createFileShare, deleteFileShare, fenceContainer,
-		updateFunction, integrateFunction, configureReplicaSet, deleteReplicaSet, createVM, startVM, stopVM, deleteVM, recoverVM,
+		updateFunction, deployFunctionZIP, rollbackFunctionZIP, swapFunctionSlot, rollbackFunctionSwap, integrateFunction, configureReplicaSet, deleteReplicaSet, createVM, startVM, stopVM, deleteVM, recoverVM,
 		putSMBShare, removeSMBShare, recoverSMBShare:
 	default:
 		return nil, errors.New("invalid ARM operation kind")

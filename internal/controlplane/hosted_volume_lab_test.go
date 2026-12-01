@@ -244,6 +244,7 @@ func verifyHostedVolumeReceipts(t *testing.T, ctx context.Context, r *Region, sc
 
 func stageHostedVolumeWorker(t *testing.T, ctx context.Context, root, image, remote, agentRun string, run func(string, io.Reader)) {
 	t.Helper()
+	run("sudo systemctl start user@$(id -u ocean-agent).service", nil)
 	stageHostedWorkerExecutable(t, ctx, root, remote, run)
 	save := exec.CommandContext(ctx, "nice", "-n", "10", "/usr/bin/podman", "save", "--format", "oci-archive", "--", image)
 	archive, err := save.Output()

@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Weichwolf/ocean/internal/arm"
+	"github.com/Weichwolf/ocean/internal/costmanagement"
 	"github.com/Weichwolf/ocean/internal/enrollment"
 	"github.com/Weichwolf/ocean/internal/identity"
 	"github.com/Weichwolf/ocean/internal/telemetry"
@@ -36,6 +38,7 @@ func TestHostedTelemetryPolicy(t *testing.T) {
 	base, cert, key, binary, _ := prepareSMBRecoveryEtcd(t, ctx, archive, dir)
 	destination, _, stopTelemetry := startSMBRecoveryEtcd(t, ctx, base, cert, key, binary, filepath.Join(dir, "telemetry"), nil)
 	cfg.Telemetry = &telemetryConfig{Etcd: destination, RetentionSeconds: 300}
+	cfg.CostManagement = &costmanagement.RateConfig{Currency: "EUR", CPUPerHour: "10", MemoryPerGiBHour: "3"}
 	if _, err := cfg.telemetryPool(); err == nil {
 		t.Fatal("hosted telemetry accepted a destination without a regional approval")
 	}
@@ -56,6 +59,7 @@ func TestHostedTelemetryPolicy(t *testing.T) {
 	topology := *cfg.HostedWorkplace
 	topology.Telemetry = nil
 	legacy.HostedWorkplace, legacy.Telemetry = &topology, nil
+	legacy.CostManagement = nil
 	openHostedLabRegion(t, ctx, legacy)
 	r := openHostedLabRegion(t, ctx, cfg)
 	missingPolicy, err := openRegion(legacy)
@@ -115,7 +119,8 @@ func TestHostedTelemetryPolicy(t *testing.T) {
 	observe := func(scope arm.SubscriptionScope, container containerRecord, at time.Time, cpu float64) telemetry.Observation {
 		return telemetry.Observation{Assignment: telemetry.Assignment{TenantID: scope.TenantID, SubscriptionID: scope.SubscriptionID,
 			ID: container.Reservation.ID, Generation: container.Reservation.Generation}, Sample: telemetry.Sample{
-			ID: telemetryFixtureSampleID(), Time: at.UTC(), Usage: &telemetry.Usage{CPUMillis: cpu, MemoryBytes: 1 << 20}}}
+			ID: telemetryFixtureSampleID(), Time: at.UTC(), Usage: &telemetry.Usage{CPUMillis: cpu, MemoryBytes: 1 << 20,
+				Interval: &telemetry.UsageInterval{Milliseconds: 1000, CPUTimeMicros: int64(cpu * 1000)}}}}
 	}
 	past := observe(ownerScope, resource, started.Add(-6*time.Minute), 333)
 	aging := observe(ownerScope, resource, early, 777)
@@ -135,6 +140,22 @@ func TestHostedTelemetryPolicy(t *testing.T) {
 	}
 	post(http.StatusNoContent, blocked)
 	assertHostedTelemetryRows(t, ctx, r, neighborScope, other, 0)
+	firstDay := past.Sample.Time.Truncate(24 * time.Hour)
+	endDay := current.Sample.Time.Truncate(24*time.Hour).AddDate(0, 0, 1)
+	_, charged, err := r.CostRecords(ctx, ownerScope, resource.Address.Group, firstDay, endDay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cpuMicros int64
+	for _, record := range charged {
+		cpuMicros += record.Totals.CPUTimeMicros
+	}
+	if cpuMicros != 1332000 {
+		t.Fatalf("hosted billing must include only admitted intervals, got %d CPU microseconds", cpuMicros)
+	}
+	if _, billed, err := r.CostRecords(ctx, neighborScope, "", firstDay, endDay); err != nil || len(billed) != 0 {
+		t.Fatalf("reports outside either approved pool affected hosted billing: %v, %v", billed, err)
+	}
 
 	path := resource.Address.ID(ownerScope) + "/providers/Microsoft.Insights/metrics?api-version=2018-01-01&metricnames=CpuUsage"
 	az("get", path, "", sign(neighbor.TenantID, operatorClient, neighbor.Administrator, origin), "SubscriptionNotFound")
@@ -172,6 +193,9 @@ func TestHostedTelemetryPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	readAs(owner.Administrator, "TelemetryUnavailable")
+	if _, _, err := r.CostRecords(ctx, ownerScope, "", firstDay, endDay); !errors.Is(err, costmanagement.ErrUnavailable) {
+		t.Fatalf("hosted billing remained readable after removal of the approved destination pool: %v", err)
+	}
 	if err := r.SetPlacementPolicy(ctx, ownerScope, PlacementPolicy{Pools: []string{"primary", "partner"}, Quota: quota}); err != nil {
 		t.Fatal(err)
 	}

@@ -66,8 +66,10 @@ that the former writer rejoins as a standby. See the
 | Persistent storage | Create a storage account and file share with the supported Azure Files contract. Mount the share in a container, retain its data across restarts, and recover it on an eligible host after confirming fencing. | `az storage account`, `az storage share-rm`, `az container create`. |
 | Domain file shares | Use Kerberos to access private Samba member shares with native AD group grants and per-share storage limits. A locally redundant member pair shares one encrypted Samba identity and one private service address. The regional operation store authorizes a single writer generation and transfers it after signed power-off fencing. | `az ad group show`, `az rest` for `Ocean.Storage/smbShares`. |
 | HTTP Functions | Deploy a Linux Functions v4 OCI image on a B1 plan. Discover functions, manage keys and settings, update the image, and control app lifecycle. Attach a private subnet and publish the function over HTTPS. Java 21 is the end-to-end deployment fixture. Node.js 22 exercises Insights, and .NET isolated and Go have runtime fixture checks. | `az functionapp`, selected networking commands. |
+| Functions ZIP and slots | The optional profile publishes verified packages through authenticated SCM. Package content is sealed in regional storage and fetched by the assigned worker. Production and the named slot run separate instances of the same pinned Node.js 22 runtime. A swap moves code and ordinary app settings, keeps endpoint bindings and sticky settings, and waits for both workers to index the new releases. | `az functionapp deployment source config-zip`, `az functionapp deployment slot`, selected `az rest` requests. |
 | Networking | Manage IPv4 VNets, subnets, NSGs and firewall rules. Expose private backends through a redundant Application Gateway. Assign Standard static public IPv4 addresses and a stable outbound address through NAT. Connect approved on-premises prefixes over two WireGuard paths. Preview and apply the supported network-only Bicep template. | Selected `az network` and `az deployment group`, plus `az rest` for `Ocean.Network/siteConnections`. |
 | Usage, quotas and Insights | Read resource health, tenant audit events, container CPU and memory, current reservations and quota ceilings. Query supported request, error, latency, dependency and exception data, including reported telemetry gaps. | `az monitor metrics` and selected ARM and Insights endpoints through `az rest`. |
+| Cost Management | Query pre-tax amounts by resource and meter from measured CPU time and sampled memory. Daily usage records retain their tariff and survive raw telemetry expiry and workload deletion. | `Microsoft.CostManagement/query` through `az rest`. |
 | Local placement and scaling | Run stateless private container replicas at a fixed count or scale locally on fresh CPU measurements. Reserve replacement capacity and keep serving through a worker failure on the local tier. | `az rest` for `Ocean.Compute/replicaSets`. |
 
 The [Azure CLI 2.93.0 command matrix](tests/e2e/testdata/arm-contract.tsv)
@@ -251,25 +253,82 @@ Drops surface through gap records. Provisioning and writer fencing are
 exercised during a full telemetry-store outage. See
 [regional observability](lab/README.md#regional-observability).
 
+The optional Cost Management profile applies fixed meter rates to daily
+usage counters in the telemetry store. Authenticated intervals update
+their resource's counters and deduplication endpoint in one transaction.
+Azure queries read a consistent scoped snapshot and round monetary values
+after grouping. [Cost Management lab](lab/README.md#cost-management)
+
+## Optional IPsec profile
+
+A regional slot authorizes one subscription, public IPv4 endpoint, workload
+subnet and enrolled gateway host. ARM binds the slot and network references
+in etcd, seals the shared key and makes it available over mTLS to the assigned
+host. The gateway installs an XFRM route with strongSwan and limits
+forwarding to the approved private prefixes. The ARM status uses recent
+kernel and IKE observations. Connection withdrawal closes the tunnel.
+Gateway withdrawal releases the public address and subnet reservations
+after the worker confirms removal. [IPsec lab and acceptance](lab/README.md#regional-ipsec-reservations)
+
 ## Federation and physical deployment
 
-The planned federation profile keeps management, identity and storage quorums
-local to each farm. Redundant WireGuard paths between gateway pairs provide
-inter-farm transport. After a path becomes reachable, pre-authorized farms
-discover each other, authenticate with mTLS and reconcile durable pairings.
-Cross-farm placement follows tenant authorization. Stateful takeover requires
-an acceptable recovery point and confirmed fencing before ownership moves.
+The federation service uses each farm's local management quorum. Two
+WireGuard paths on separate gateways carry the federation traffic. Each
+gateway resolves the approved peer's DNS name, dials its authorized address
+on that path, and verifies the peer's farm identity over mutual TLS. Both
+farms record the same pair identifier and the approved prefixes. Expiring
+path leases track current reachability while the pairing survives WAN loss.
+[Farm federation configuration](lab/README.md#farm-federation-over-wireguard)
 
-The lab has topology definitions for four farms of three nodes and for adding
-a fourth node to each farm. Those topologies support future mesh, pairing,
-whole-farm outage and geo-scaling acceptance. Physical rack provisioning
+The routed fabric uses BIRD with BGP and BFD. Gateway and fabric
+configurations share the federation prefix policy. The LAN routers select
+the preferred live WireGuard gateway per prefix. WireGuard authenticates
+the transport and restricts routed prefixes. BFD withdraws failed
+reachability, and the fabric uses the surviving path without moving the
+workload address. [Routed fabric configuration](lab/README.md#routed-fabric-and-gateway-failover)
+
+The stateless target admission path binds a home subscription to a
+locally approved template, subnet and replica limit. Both gateways use
+the same regional quota transaction. The workload controller holds one
+regional reservation across standby and activation and defers changes
+while the home authority is unreachable. The home ARM scheduler
+coordinates active and standby slots through durable intents on
+both mesh gateways. It requires fresh target observations before moving
+past reservations or finishing retirement. Geo autoscaling uses recent
+cgroup CPU observations from every active allocation and changes one
+slot at a time. The home farm preserves per-target minimums, quota and
+reserved failover capacity. Missing metrics suspend scaling and loss of
+target authority suspends placement changes. The geo writer authority uses
+a separate quorum and commits an ownership epoch together with its evidence.
+It requires a persistent power interlock for the previous writer, an
+authorized replacement and a recovery point confirmed by both farms within
+the volume's data-loss budget. A minority cannot transfer ownership.
+
+The KVM lab runs four separate three-voter regional quorums and adds a
+compute-only node per farm through first-boot certificate enrollment. The
+regional fault probe measures management recovery through a remaining local
+gateway. The network namespace probes exercise native WireGuard pairing,
+routed failover, and HTTPS edges that keep both DNS addresses usable after
+loss of an origin farm. The integrated KVM probe uses the actual regional
+quorums, WireGuard gateways and redundant authoritative DNS. Within each
+access farm, the surviving gateway takes over the stable HTTPS address
+after losing one node. The probe exercises customer TLS through that
+handoff, WAN path loss and complete loss of an origin farm. Geo-scaling
+acceptance runs on the same topology. Rack provisioning
 adds a trusted hardware inventory, out-of-band management and unattended
-Debian installation to the demonstrated first-boot enrollment path. Physical
-qualification also covers fencing, independent infrastructure failure
-domains and measured performance under load. IPsec compatibility, Functions
+Debian installation to the demonstrated first-boot enrollment path. The
+[rack inventory preflight](lab/README.md#rack-inventory-preflight) checks
+signed approvals against a site's Redfish BMCs and Ironic boot configuration
+before commissioning. Regional controllers reserve management addresses
+in etcd and publish management names to the site's private DNS primary.
+The site Ironic service commissions the approved node, installs a pinned
+Debian disk image, and supplies an authenticated ConfigDrive. The region
+releases mTLS enrollment only for the matching active installation. The
+development lab models separate infrastructure failure domains and measures
+recovery and performance under a declared load. IPsec compatibility, Functions
 ZIP deployment and slots, and monetary Cost Management have separate
 conditional gates.
-See the [objective](objective.md) and the production and conditional gates in
+See the [objective](objective.md) and the development acceptance gates in
 the [acceptance matrix](acceptance.tsv).
 
 ## Implementation map

@@ -47,6 +47,360 @@ overrides:
 
 The launcher checks requested memory for new guests against host `MemAvailable` and retains the memory headroom specified by `-reserve-mib`. The default is 2048 MiB. Record measured host headroom, CPU allocation, and disk use for acceptance runs. The lab provisions the guests, addresses, and network segments used by the protocol. Product readiness, quorum, join, and workload results come from the corresponding acceptance checks on a deployed ocean build.
 
+### Four-farm management and enrollment
+
+Start `geo-4x3` in a new private state directory. Deploy a regional
+management stack for each farm and supply the pinned etcd archive. Each
+deployment creates independent peer, client, and ingress trust roots, a
+three-voter quorum, and the farm's management address and DNS servers.
+
+```sh
+make deb-agent
+./bin/ocean-lab up -state "$OCEAN_LAB_STATE" -profile lab/profiles/geo-4x3.yaml -image "$OCEAN_LAB_IMAGE"
+for farm in 1 2 3 4; do
+  python3 -B lab/region.py --state "$OCEAN_LAB_STATE" --etcd-archive "$OCEAN_ETCD_ARCHIVE" --farm "$farm" || exit 1
+done
+OCEAN_E2E_PROFILE=geo-kvm-quorums OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  OCEAN_E2E_PACKAGE="$PWD/bin/ocean-agent_0.1.0~dev12_amd64.deb" \
+  go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+The acceptance probe approves the planned MAC and IPv4 of each fourth
+node before starting it. These four compute-only guests install the agent
+from their private NoCloud seeds and redeem distinct enrollment credentials
+against their respective regions. It records the original and expanded
+QEMU topologies, voter identities, and management recovery after an active
+gateway loses power. The lab ends with all 16 Ocean nodes available for the
+remaining geo integration checks. [Acceptance protocol](../tests/e2e/protocol.md#four-farm-kvm-quorums)
+
+## Farm federation over WireGuard
+
+Run one `ocean-federation` instance per gateway path. Each instance listens
+on its own WireGuard overlay address. Use independent underlays and keys
+for the two gateways, and limit WireGuard AllowedIPs to each peer's overlay
+address and approved routed prefixes. Configure routes to the overlay
+endpoints through their respective interfaces. Preserve the peer overlay
+source address for incoming federation sessions.
+[WireGuard cryptokey routing](https://www.wireguard.com/#cryptokey-routing)
+
+Provision a federation CA separately from ARM ingress and node enrollment.
+Give each gateway its own server and client keypair. Both gateway
+certificates for a farm include its discovery DNS name and the URI SAN
+`spiffe://ocean/farms/<farm-id>`. Publish both overlay addresses as A records
+under that DNS name. Use independent DNS readers for the two paths.
+
+Both gateway instances share the same policy and connect to their farm's
+existing regional etcd quorum. Use the same farm ID as the regional
+control plane. Their `path` and listener address select different
+entries in `localPaths`. The following example is the first gateway for
+farm 1 with one approved peer.
+
+```json
+{
+  "listenAddress": "10.245.1.1:9443",
+  "tls": {
+    "certificateFile": "/etc/ocean/federation-a.pem",
+    "keyFile": "/etc/ocean/federation-a.key",
+    "clientCAFile": "/etc/ocean/federation-ca.pem"
+  },
+  "path": "wan-a",
+  "dnsServers": ["10.231.1.90:53", "10.231.1.91:53"],
+  "policy": {
+    "farm": "farm-1",
+    "dnsName": "farm-1.ocean.example.net",
+    "exports": ["10.246.1.0/24"],
+    "localPaths": {"wan-a": "10.245.1.1:9443", "wan-b": "10.245.2.1:9443"},
+    "peers": {
+      "farm-2": {
+        "dnsName": "farm-2.ocean.example.net",
+        "imports": ["10.246.2.0/24"],
+        "paths": {"wan-a": "10.245.1.2:9443", "wan-b": "10.245.2.2:9443"}
+      }
+    }
+  },
+  "etcd": {
+    "endpoints": ["https://10.231.1.11:2379", "https://10.231.1.12:2379", "https://10.231.1.13:2379"],
+    "caFile": "/etc/ocean/storage-ca.pem",
+    "certificateFile": "/etc/ocean/federation-etcd.pem",
+    "keyFile": "/etc/ocean/federation-etcd.key"
+  }
+}
+```
+
+After `make build`, run `bin/ocean-federation -config /etc/ocean/federation.json`
+on each gateway once its local WireGuard address and the local regional store
+exist. Set the reciprocal peer policy at the other farm. A successful
+exchange validates the DNS answer, certificate identity, path addresses, and
+matching import and export prefixes before storing the farm pair. A
+failure stops renewal of the affected path's 15-second lease. Local
+readiness and the durable farm pair survive a WAN partition. Operators
+can inspect `/ocean/v1/regions/<farm-id>/federation/pairs/` and
+`/ocean/v1/regions/<farm-id>/federation/paths/` in local etcd.
+
+Run `FED-01` with the `farm-pairing` acceptance profile. It exercises
+native WireGuard, live DNS and four independent etcd quorums in an
+isolated Linux network. The KVM and physical geo profiles cover service
+ingress, workload placement, recovery, and autoscaling.
+[Federation probe protocol](../tests/e2e/protocol.md#farm-pairing)
+
+### Routed fabric and gateway failover
+
+Use BIRD 2 for the regional fabric router and both WireGuard gateways.
+Connect the gateways and fabric routers to a dedicated transit LAN.
+Enable IPv4 forwarding on each router and gateway. Keep management and
+storage interfaces outside that transit LAN. On each gateway, keep the
+WireGuard peer's overlay host route and exact AllowedIPs. Let BIRD own
+the imported workload routes in the Linux routing table.
+Permit BGP and BFD on the authorized routing links. Use loose reverse-path
+validation where the two farms prefer different return paths.
+
+Create a routing JSON file with the federation `policy` from the prior
+example as its `policy` member. Add these fields for the first farm.
+Each connected farm and fabric requires a distinct private AS number.
+List one or two fabric routers. Each listed router must have a connected
+path to the exported workload network on the specified export interface.
+
+```json
+{
+  "farmAS": 64513,
+  "peerAS": {"farm-2": 64514},
+  "fabricAS": 64701,
+  "fabricNetwork": "10.247.1.0/24",
+  "fabricLink": "fabric0",
+  "exportLinks": ["work0"],
+  "routers": ["10.247.1.20", "10.247.1.21"],
+  "preferredPath": "wan-a",
+  "gateways": {
+    "wan-a": {"fabricAddress": "10.247.1.11", "wireGuardLink": "mesh0"},
+    "wan-b": {"fabricAddress": "10.247.1.12", "wireGuardLink": "mesh0"}
+  }
+}
+```
+
+Render and validate a BIRD configuration for each host before enabling
+its BIRD service. Select `-path wan-b` on the second gateway and the
+appropriate `-router` address on each fabric router.
+
+```sh
+bin/ocean-federation-routes -config /etc/ocean/routing.json -path wan-a > gateway.conf
+bin/ocean-federation-routes -config /etc/ocean/routing.json -router 10.247.1.20 > fabric.conf
+bird -p -c gateway.conf
+bird -p -c fabric.conf
+```
+
+The gateways exchange exact approved prefixes only with their configured
+peer over WireGuard. The fabric router prefers the first path and switches
+to the available backup on withdrawal. BFD probes the routing sessions
+independently of the federation service's mTLS pairing leases. An
+unavailable peer prefix receives an unreachable route, which prevents
+the host default route from capturing that traffic. Workload clients
+keep using their local LAN gateway. Provide a redundant LAN first hop
+when deploying redundant fabric routers.
+[BIRD 2 BGP and BFD guide](https://bird.nic.cz/doc/bird-2.17.2.html)
+
+The `farm-routing` acceptance profile runs these generated configurations
+on real WireGuard interfaces. It verifies the selected kernel next hop
+and HTTP responses from separate workload namespaces.
+[Routing acceptance protocol](../tests/e2e/protocol.md#farm-routing)
+
+### Integrated KVM mesh and origin failover
+
+Deploy the four independent regional stacks in `geo-4x3` or complete the
+first-boot expansion to `geo-4x4`. Run `FED-05` on the prepared topology.
+This probe installs Debian BIRD, WireGuard and nftables on the dedicated
+lab guests. The two gateways in each farm use the separate VDE WANs. A
+disposable BGP fabric carries workload routes between those gateways and
+the farm's third node. Gateway forwarding over WireGuard is limited to
+the configured private workload prefixes. Probe DNS discovery and peer
+authentication use a dedicated zone and certificates.
+
+```sh
+OCEAN_E2E_PROFILE=geo-4x4 OCEAN_E2E_CASES=FED-05 OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+Select `geo-4x3` to exercise the same probe before enrollment. Each customer
+subnet in farms 3 and 4 has two HTTPS gateway instances and two authoritative
+DNS servers. The DNS record points to a stable customer address that
+Keepalived moves to the surviving gateway. The HTTPS gateway connects to
+healthy origins in farms 1 and 2 through the private fabric. The test
+powers off the active gateway, cuts the preferred WAN at farm 1, then
+powers off every guest in farm 1. Customers use fresh DNS lookups and
+addresses recorded before the faults. Measurements are written to
+`evidence/geo-kvm-mesh.json`. [Acceptance protocol](../tests/e2e/protocol.md#integrated-kvm-farm-mesh)
+
+Run `PROFILE-04` from a fresh `geo-4x3` management deployment to qualify
+the two topologies in one run. It repeats the faults after adding the
+four enrolled workers and verifies that the same farm pair records and
+regional voting members survived the transition.
+
+```sh
+OCEAN_E2E_PROFILE=geo-continuity OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  OCEAN_E2E_PACKAGE="$OCEAN_AGENT_DEB" \
+  go test -timeout 25m -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+### Public HTTPS across farms
+
+Place public HTTPS edges in two access failure domains, each with a stable
+address and routed access to the service's approved origin farms. Deploy the
+edges independently of the origins. Publish both edge addresses through
+redundant authoritative DNS. Each edge can serve through every configured
+origin, so a cached address remains usable through an origin farm outage.
+
+Create a JSON configuration for each edge. Copy `policy` from the routing
+configuration of its access farm. List one origin address and its trust
+bundle per approved origin farm. The fleet operator controls this map, the
+edge private key, and the origin trust bundles. Each origin serves TLS for
+the same public hostname with a TLS key of its own and returns HTTP 200 from
+its configured readiness path when it can serve the workload.
+
+```sh
+jq '.policy as $policy | {
+  policy: $policy,
+  listen: "192.0.2.13:443",
+  sourceIPv4: "10.246.3.101",
+  hostname: "app.example.net",
+  certificateFile: "/etc/ocean/tls/app-edge.pem",
+  healthPath: "/readyz",
+  origins: {
+    "farm-1": {address: "10.246.1.100:9443", caFile: "/etc/ocean/tls/farm-1-ca.pem"},
+    "farm-2": {address: "10.246.2.100:9443", caFile: "/etc/ocean/tls/farm-2-ca.pem"}
+  }
+}' /etc/ocean/routing.json > /etc/ocean/geo-ingress.json
+
+bin/ocean-geo-ingress -config /etc/ocean/geo-ingress.json > geo-ingress.cfg
+haproxy -c -f geo-ingress.cfg
+```
+
+Run the validated configuration under an independently supervised HAProxy
+service at each edge. Run the renderer and HAProxy as a dedicated service
+user that owns the private PEM bundle with mode `0600`. Grant HAProxy
+`CAP_NET_BIND_SERVICE` when binding port 443. Match the routed private path
+MTU to the smallest tunnel along the path. Set `sourceIPv4` when the edge
+requires an explicit private origin connection address. The renderer
+checks that address and each origin address against its approved prefix.
+HAProxy verifies origin TLS and DNS names, selects
+origins using application health checks, and retries failed connection
+establishment. Applications govern retry semantics after a request is
+delivered. Workloads backing both edges need their own replication and
+writer ownership policy. The `geo-ingress` profile measures a new HTTPS
+connection after origin farm loss for each cached and fresh DNS address.
+Recovery of a cached address after loss of its edge requires address failover
+at the public routing layer. [Acceptance protocol](../tests/e2e/protocol.md#geo-https-ingress) · [HAProxy configuration reference](https://docs.haproxy.org/3.0/configuration.html)
+
+### Federated target admission
+
+On both target gateways, configure identical `placementGrants`. Each
+grant maps one approved home farm, tenant and subscription to a local
+tenant, subscription, resource group and delegated container subnet.
+Its `prefix` must be covered by a target export. Set `limit` to the
+number of slots the home subscription may reserve on this target. The
+`container` template specifies a digest-pinned image, its single port,
+its CPU and memory requests, and an optional command chosen by the target
+operator. Install the local workload scheduler and qualify the delegated
+subnet before enabling a grant. The catalogue is bound to the target
+quorum. An updated configuration may add grants and must retain every
+installed entry unchanged.
+
+The home authority uses the peer mTLS endpoint
+`/ocean/federation/v1/placements/<home-farm>/<32-hex-allocation-id>`.
+`PUT` accepts the grant name, home tenant and subscription, a positive
+generation and an intent of `Standby`, `Active` or `Retire`. `GET`
+returns the current intent generation and provisioning state. The
+target accepts a retry of the same intent and rejects stale generations
+or changes of grant. A standby reserves host capacity and tenant quota
+without serving traffic. Activation uses the same regional allocation
+and publishes its private endpoint after the worker reports readiness.
+Retirement returns quota after workload removal and retains a terminal
+record to reject delayed activation requests. A loss of both authority
+leases holds existing workloads and quota until federation recovers.
+[Target placement protocol](../tests/e2e/protocol.md#federated-target-placement)
+
+### Home-farm geo replica sets
+
+Enable `region.geoReplicaSets` on the home ARM replicas. The tenant
+creates `Ocean.Compute/geoReplicaSets` with API version `2026-11-01`.
+Use the home farm for `location` and name two to four paired target
+farms with their grants in `properties.targets`. The `replicas` and
+`standby` fields define the fixed distribution and reserved capacity.
+The target configuration maps each grant to the home subscription and
+qualifies its approved runtime template and private subnet. Tenant
+ARM permissions apply at the home resource group.
+
+```json
+{
+  "location": "farm-1",
+  "properties": {
+    "targets": [
+      {"farm": "farm-3", "grant": "geo-web", "replicas": 1, "standby": 1},
+      {"farm": "farm-4", "grant": "geo-web", "replicas": 1, "standby": 1}
+    ]
+  }
+}
+```
+
+The controller reserves all slots before promotion. A fixed distribution
+update can rebalance active and standby slots within the admitted capacity.
+Promotions must take effect before any corresponding demotions. The home
+quorum stores the intents, and both gateways deliver them with the same
+allocation IDs and generations. Fresh target observations are required
+before changing placements. Deletion waits for confirmed retirement in
+every target. The public provider and the local test matrix exercise the
+fixed profile. [Home-farm ARM protocol](../tests/e2e/protocol.md#geo-replica-sets-through-arm)
+
+### Geo autoscaling
+
+Add `properties.cpu` to enable CPU-driven scaling on the same ARM resource.
+Set `failoverReserve` on every target in this mode. The target's `replicas`
+count is its minimum and the peak live count is `replicas + standby -
+failoverReserve`. At least one standby must remain reserved per target.
+The policy requires at least one additional slot available for scaling.
+
+```json
+{
+  "location": "farm-1",
+  "properties": {
+    "targets": [
+      {"farm": "farm-3", "grant": "geo-auto", "replicas": 1, "standby": 2, "failoverReserve": 1},
+      {"farm": "farm-4", "grant": "geo-auto", "replicas": 1, "standby": 2, "failoverReserve": 1}
+    ],
+    "cpu": {"scaleOutAbove": 40, "scaleInBelow": 15, "windowSeconds": 10, "cooldownSeconds": 12}
+  }
+}
+```
+
+Install the telemetry store in each target farm and enable runtime samples
+on the enrolled workers. A target summarizes CPU as a percentage of the
+reserved CPU for its own active allocation. The home controller requires
+fresh samples from every active allocation and fresh authoritative placement
+observations before changing a slot. It applies the thresholds to the mean
+of those replica percentages and observes the cooldown between changes.
+The ARM response reports `scalingMode`, `desiredReplicas`, `readyReplicas`
+and `reservedStandbys`. [Geo autoscaling protocol](../tests/e2e/protocol.md#geo-autoscaling)
+
+### Geo writer authority
+
+Deploy `ocean-geo-recovery` replicas with one dedicated etcd cluster and a
+store CA used by that cluster. Place the voters across separate virtual
+failure domains on a coordination path that remains reachable when the
+writer farm is down. Configure `listenAddress`, the `tls` listener and its
+dedicated client CA, and the voter HTTPS `etcd.endpoints` with their CA and
+client certificate files. Grant only the authority service access to its
+etcd keys.
+
+Use the `spiffe://ocean/geo-recovery/admin` identity to enroll a scoped
+volume and its allowed farms on `/ocean/recovery/v1/tenants/{tenant}/subscriptions/{subscription}/volumes/{volume}`.
+Each farm has distinct Ed25519 fencing and checkpoint keys. An approved
+farm can read the epoch using its `spiffe://ocean/farms/{farm}` identity.
+The replacement farm submits the signed request to `/transfer` on that
+resource. The fence binds the old assignment and epoch to a persistent
+power interlock. The checkpoint binds both assignments to the identified
+encrypted snapshot, its digest and capture time. Both farms sign the
+checkpoint bytes. Consumers use the committed epoch as their authorization
+input and must still verify the staged data and enforce the writer grant.
+[Authority acceptance protocol](../tests/e2e/protocol.md#geo-writer-authority)
+
 ## Regional management stack
 
 Build the binaries and start a fresh `single-farm-3` lab as shown above. Obtain the [etcd v3.6.17 Linux AMD64 archive](https://github.com/etcd-io/etcd/releases/tag/v3.6.17). The deploy script checks its SHA-256 before installing the binaries. Run the deploy and fault checks locally on the Debian host.
@@ -2034,6 +2388,165 @@ Preview and validation read a single regional revision without writing resource 
 
 Install Bicep CLI 0.49.2 and Debian's `libicu76` in the operator guest. Run `python3 lab/verify_deployment.py --state "$OCEAN_LAB_STATE"` with the empty two-address lab pool configured above. Pass `--bicep` if the compiler is installed outside `/home/ocean/.local/bin`. The verifier runs what-if on a populated group, checks for resource mutations, rejects an invalid deployment, deploys the template, verifies rollback when the pool is exhausted, and reconciles a changed subnet. Find the results in `evidence/network-deployment-arm.json`. [Network fixture](../tests/e2e/testdata/bicep/network.bicep) · [Bicep release](https://github.com/Azure/bicep/releases/tag/v0.49.2)
 
+## Routed IPsec gateway probe
+
+`IPSEC-01` starts two strongSwan IKEv2 peers and two client namespaces inside
+one disposable Debian 13 KVM guest. The peer uses a preshared key,
+AES-256/SHA-256, MODP 2048 for IKE and CHILD SA rekeying, and a dedicated XFRM interface. The
+verifier checks installed CHILD SAs, bidirectional packets between the
+approved IPv4 prefixes, blocked traffic with an incorrect key or unauthorized
+addresses, forwarding lease expiry and renewal, and repeatable teardown.
+The gateway reports connected while the CHILD SA and the active kernel
+forwarding lease are both present. The forwarding deadline is eight seconds.
+Each peer stages its credential
+under an owner-only tmpfs directory and removes the file after submitting
+it through the private VICI socket. [strongSwan route-based IPsec](https://docs.strongswan.org/docs/latest/features/routeBasedVpn.html)
+
+Start a dedicated guest from the `single-farm-3` profile. The probe installs
+no host packages. Prepare the test guest and allow its confined daemons to
+access only the fixture paths below. Leave AppArmor profiles loaded.
+
+```sh
+make build
+OCEAN_IPSEC_STATE=$(mktemp -d /tmp/ocean-ipsec.XXXXXXXX)
+./bin/ocean-lab up -state "$OCEAN_IPSEC_STATE" -profile lab/profiles/single-farm-3.yaml \
+  -image "$OCEAN_LAB_IMAGE" -only farm-1-node-01
+./bin/ocean-lab ssh -state "$OCEAN_IPSEC_STATE" farm-1-node-01 -- 'cloud-init status --wait'
+./bin/ocean-lab ssh -state "$OCEAN_IPSEC_STATE" farm-1-node-01 -- 'sudo -n sh -eu' <<'GUEST'
+apt-get update
+apt-get install -y apparmor strongswan-charon strongswan-swanctl \
+  libstrongswan-standard-plugins nftables iputils-ping
+systemctl disable --now strongswan-starter.service
+cat > /etc/apparmor.d/local/usr.lib.ipsec.charon <<'CHARON'
+  /dev/shm/ocean-ipsec-lab-*/strongswan.conf r,
+  /dev/shm/ocean-ipsec-lab-*/vici.sock rw,
+CHARON
+cat > /etc/apparmor.d/local/usr.sbin.swanctl <<'SWANCTL'
+  /dev/shm/ocean-ipsec-lab-*/vici.sock rw,
+  /dev/shm/ocean-ipsec-lab-*/swanctl-*/ r,
+  /dev/shm/ocean-ipsec-lab-*/swanctl-*/** r,
+SWANCTL
+apparmor_parser -r /etc/apparmor.d/usr.lib.ipsec.charon
+apparmor_parser -r /etc/apparmor.d/usr.sbin.swanctl
+GUEST
+
+OCEAN_E2E_PROFILE=ipsec-gateway OCEAN_E2E_IPSEC_LAB_STATE="$OCEAN_IPSEC_STATE" \
+  go test -tags=e2e -count=1 -run '^TestAcceptance$' -v ./tests/e2e
+```
+
+The runner writes `results.tsv`, `report.md`, and
+`evidence/routed-ipsec-gateway.log` to the run directory. The log records
+package versions and time to working IKE and CHILD SAs. `PROFILE-01`
+exercises the same data path through the stock Azure CLI and installed
+gateway agent. See the [IPsec profile acceptance run](#ipsec-profile-acceptance-run).
+
+The [captured Azure CLI 2.93.0 request fixture](../tests/e2e/testdata/ipsec-cli-requests.json)
+covers the virtual and local gateway PUTs, the inline incremental connection
+deployment, and direct connection show and delete requests. `TestIPsecCLIRequestShape`
+checks ARM routing and validation against this fixture. The request-shape
+test uses a substituted key and exercises rejection of foreign gateways,
+unsupported settings, and attempts to project the key into deployment output.
+
+## Regional IPsec reservations
+
+The IPsec profile is opt-in. Each slot binds one subscription, enrolled
+gateway host, reserved public address and attached tenant subnet to a
+dedicated routing namespace. The initial profile has one active endpoint
+and one routed workload subnet alongside `GatewaySubnet`. The worker
+installs the allocated IPv4 address as a /32 on its underlay interface
+and removes it before acknowledging gateway deletion. The operator
+provides the neighboring WAN route, tenant link and tenant return routing.
+
+Set `region.ipsec` identically across the management replicas. Generate
+a random 32-byte envelope key in an owner-only file on each replica.
+The regional manifest checks that the key and configured slot set agree.
+Include the address in `region.publicIPv4Addresses`. Set the configured
+protected prefixes to include the management, storage and other platform
+networks that must stay outside the tenant path.
+
+```json
+{
+  "sharedKeyEnvelopeFile": "/etc/ocean/ipsec-envelope.key",
+  "protectedPrefixes": ["10.231.1.0/24"],
+  "slots": [{
+    "name": "tenant-site",
+    "host": "farm-1-node-01",
+    "tenantId": "<tenant-id>",
+    "subscriptionId": "<subscription-id>",
+    "publicIPv4": "198.18.24.1",
+    "insideIPv4": "10.91.1.1/24"
+  }]
+}
+```
+
+Install the Debian agent package on the approved gateway host. Prepare
+the WAN and tenant interfaces and a confined strongSwan daemon in the
+same dedicated namespace. Give the daemon a private VICI socket under
+an owner-only tmpfs directory. Put the matching binding in the root-owned
+`/etc/ocean-agent/ipsec.json` and start `ocean-ipsec-agent.service`.
+
+```json
+{
+  "slots": {
+    "tenant-site": {
+      "namespace": "tenant-ipsec",
+      "tunnel": "xfrm42",
+      "underlay": "wan0",
+      "inside": "lan0",
+      "socket": "/run/ocean-ipsec-tenant-site/vici.sock",
+      "publicIPv4": "198.18.24.1"
+    }
+  }
+}
+```
+
+The control plane seals shared keys in etcd and provides them only to
+the active assignment's certified host. The worker reports kernel
+forwarding and native SA status over mTLS. The live ARM connection view
+requires a matching observation less than four seconds old. Connection
+deletion withdraws selectors and the kernel route. Gateway deletion
+releases the public address and subnet claims after worker confirmation.
+
+Run `IPSEC-02` against a disposable etcd listener with client certificate
+authentication. Use the same PKI filenames as the regional inventory lab
+(`storage-ca.pem`, `lab-operator.pem`, and `lab-operator.key`). The
+test uses its own regional key prefix and worker fixtures. It inspects
+sealed state and tests credential scope, operation replay, stale status,
+and teardown. `IPSEC-01` supplies the independent packet evidence.
+
+```sh
+OCEAN_E2E_PROFILE=ipsec-control \
+  OCEAN_E2E_ETCD_ENDPOINTS=https://127.0.0.1:2379 \
+  OCEAN_E2E_ETCD_PKI=/path/to/disposable-etcd-pki \
+  go test -tags=e2e -count=1 -run '^TestAcceptance$' -v ./tests/e2e
+```
+
+### IPsec profile acceptance run
+
+Prepare the disposable guest from [the routed IPsec probe](#routed-ipsec-gateway-probe)
+and install the current `ocean-agent` Debian package in it. Keep
+`farm-1-node-01` as the only running guest in the selected state. Use the
+dedicated mTLS etcd endpoint from the regional IPsec reservation check and
+Azure CLI 2.93.0 without extensions on the local test host.
+
+```sh
+OCEAN_E2E_PROFILE=ipsec-profile \
+  OCEAN_E2E_IPSEC_LAB_STATE="$OCEAN_IPSEC_STATE" \
+  OCEAN_E2E_ETCD_ENDPOINTS=https://127.0.0.1:2379 \
+  OCEAN_E2E_ETCD_PKI=/path/to/disposable-etcd-pki \
+  go test -tags=e2e -count=1 -run '^TestAcceptance$' -v ./tests/e2e
+```
+
+The test starts ocean's ARM and enrollment handlers with signed lab
+identity tokens and real etcd, and enrolls the packaged gateway agent with
+its own certificate. The pinned CLI runs the VPN commands from the
+[command matrix](../tests/e2e/testdata/arm-contract.tsv). A native
+strongSwan customer peer checks the wrong-key denial, both traffic
+directions, routing limits, worker pause, renewed access and repeatable
+withdrawal. The report links the measured connection and expiry times
+in Markdown and TSV. Both peers run in independent namespaces in one
+KVM guest.
+
 ## Routed WireGuard gateway
 
 The `ocean-gateway` command accepts one `wireguard` configuration for a dedicated routing namespace. Attach an underlay link with a route to the peer's IPv4 endpoint and an inside link for its approved local networks. Supply a private /31 for the tunnel, one peer public key, and a root-owned private key file with owner-only permissions. The tunnel addresses and approved local, remote, and protected networks must be disjoint. Each peer needs its own private key. [WireGuard quick start](https://www.wireguard.com/quickstart/)
@@ -2154,6 +2667,176 @@ The installer uses the Debian repositories for package dependencies. The seed ca
 
 `ocean-lab up -enrollment-file` accepts a JSON manifest with `hostId`, `origin`, `caFile`, `tokenFile`, and `packageFile`. Build the approval from the same guest inventory before booting. The lab stores the seed with owner-only permissions and reuses the existing seed and disk on a restart. An existing guest rejects a different seed. [NoCloud datasource](https://docs.cloud-init.io/en/latest/reference/datasources/nocloud.html)
 
+### Rack inventory preflight
+
+Run `make build` on the commissioning host and connect it to the site's
+management network. The asset authority signs the exact bytes of an inventory
+file with Ed25519. Supply its detached base64 signature and a separately
+provisioned PEM public key in SubjectPublicKeyInfo format. The signed revision
+must be positive and the current time must be within the signed UTC interval.
+Each entry binds the Ocean host and rack to one Ironic node and Redfish system.
+
+```json
+{
+  "revision": 7,
+  "notBefore": "2026-11-26T10:00:00Z",
+  "expiresAt": "2026-11-26T12:00:00Z",
+  "assets": [{
+    "hostId": "rack-a-host-01",
+    "rack": "rack-a",
+    "ironicNodeId": "5d5814ba-a5b7-4e19-82b0-947312ae49f7",
+    "bmcOrigin": "https://bmc-01.example.net",
+    "redfishSystem": "/redfish/v1/Systems/1",
+    "serial": "OCEAN-ASSET-0001",
+    "systemUuid": "0a9b8c7d-6e5f-4a3b-9210-123456789abc",
+    "bootMac": "02:00:00:10:00:01"
+  }]
+}
+```
+
+Create an owner-only credential file with the BMC reader's `username` and
+`password` JSON fields. The BMC certificate must validate against the site's
+BMC CA and match the signed origin. The preflight reads the Redfish
+ComputerSystem serial and UUID and verifies the selected NIC through that
+system's EthernetInterfaces collection. It checks both the current and
+permanent MAC when the firmware reports both.
+
+Pass the Ironic HTTPS origin, CA bundle, and an owner-only file containing a
+Keystone token that can read the node's driver configuration and ports.
+Ironic must support API version 1.56. The node must use the `redfish` driver
+with explicit HTTPS origin and system path, enabled BMC certificate checks,
+`pxe` or `ipxe` boot, and the `direct` deploy interface. The port inventory
+must expose exactly one PXE-enabled port with the approved MAC. Successful
+output identifies the host, rack, Ironic node, and inventory revision.
+
+```sh
+bin/ocean-rack -inventory /etc/ocean/rack-assets.json \
+  -signature /etc/ocean/rack-assets.sig -public-key /etc/ocean/assets-public.pem \
+  -host rack-a-host-01 -bmc-ca /etc/ocean/bmc-ca.pem \
+  -bmc-credential /run/credentials/ocean-rack/bmc.json \
+  -ironic-origin https://ironic.example.net -ironic-ca /etc/ocean/ironic-ca.pem \
+  -ironic-token /run/credentials/ocean-rack/ironic-token
+```
+
+Run the preflight integration tests with `go test -race ./cmd/ocean-rack`.
+[DMTF Redfish specification](https://redfish.dmtf.org/schemas/v1/DSP0268_2025.2.pdf) · [Ironic Redfish driver](https://docs.openstack.org/ironic/latest/admin/drivers/redfish.html)
+
+### Regional rack inventory and DNS
+
+Enable `region.rackProvisioning` on controller replicas with host enrollment.
+The controllers poll the signed inventory and keep its highest accepted
+revision and digest in regional etcd. The same revision must carry identical
+signed bytes. Removing an entry stops automatic processing for it. An
+existing reservation remains allocated for operator review.
+
+```json
+{
+  "inventoryFile": "/etc/ocean/rack-assets.json",
+  "signatureFile": "/etc/ocean/rack-assets.sig",
+  "publicKeyFile": "/etc/ocean/assets-public.pem",
+  "bmcCAFile": "/etc/ocean/bmc-ca.pem",
+  "ironicOrigin": "https://ironic.example.net",
+  "ironicCAFile": "/etc/ocean/ironic-ca.pem",
+  "ironicTokenFile": "/run/credentials/ocean/ironic-token",
+  "dns": {
+    "server": "10.74.16.53:53",
+    "keyFile": "/run/credentials/ocean/rack-a-dns.key"
+  },
+  "installation": {
+    "enrollmentOrigin": "https://management.ocean.example.net",
+    "enrollmentCAFile": "/etc/ocean/management-ca.pem",
+    "credentialKeyFile": "/run/credentials/ocean/rack-enrollment.key",
+    "debianImageURL": "https://artifacts.example.net/debian-13-ocean.qcow2",
+    "debianImageSHA256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "agentPackageURL": "https://artifacts.example.net/ocean-agent.deb",
+    "agentPackageSHA256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "ironicResourceClass": "ocean-debian",
+    "minimumDiskGiB": 16,
+    "cpuArchitecture": "x86_64"
+  },
+  "racks": {
+    "rack-a": {
+      "bmcCredentialFile": "/run/credentials/ocean/rack-a-bmc.json",
+      "network": "10.74.16.0/24",
+      "firstAddress": "10.74.16.100",
+      "lastAddress": "10.74.16.199",
+      "gateway": "10.74.16.1",
+      "resolvers": ["10.74.16.53", "10.74.16.54"],
+      "dnsZone": "rack-a.ocean.example.net",
+      "profile": "debian-rack",
+      "cell": "cell-1",
+      "pool": "owned",
+      "roles": ["compute"],
+      "minimumCPU": 2,
+      "minimumMemoryMiB": 1024,
+      "requireKVM": true
+    }
+  }
+}
+```
+
+Keep the rack address range exclusive to Ocean and outside other address
+assignment pools. After Redfish and Ironic verification, the controllers
+reserve the host, Ironic node, system UUID, MAC, IPv4 address, and DNS name
+in one quorum transaction. Static host inventory shares the IPv4, MAC, and
+host ID constraints. Use equivalent rack policies on all controllers.
+Address range expansion preserves existing reservations.
+
+Install `bind9-dnsutils` on the controllers. Give their service account an
+owner-only TSIG key file authorized to add A records under the management
+zone. The controllers use `nsupdate` with RFC 2136 prerequisites and
+confirm the A record before recording successful publication. An occupied
+name with different data leaves the host pending. The Ironic token file can
+be replaced independently of the controller process.
+
+### Debian rack installation
+
+The site's asset import prepares matching Ironic nodes and boot ports before
+the servers are installed in the rack. Use a dedicated Ironic resource class
+for Ocean and grant the controller's credentials access to inspect, provide,
+allocate and deploy those nodes. Configure Redfish management and power,
+`redfish` or `agent` inspection, `pxe` or `ipxe` boot, `noop` storage for
+the local disk, and `direct` deployment
+with a verified Ironic Python Agent kernel and ramdisk on the site's
+provisioning network. Leave `force_persistent_boot_device` unset or set it to
+`Default`. Ironic uses temporary network boots for commissioning and
+deployment and sets disk boot at the end of deployment.
+[Ironic boot interfaces](https://docs.openstack.org/ironic/2025.1/admin/interfaces/boot.html) · [Ironic deployment guide](https://docs.openstack.org/ironic/latest/install/standalone/deploy.html)
+
+Replace the sample digests with those of a vetted Debian 13 whole-disk
+cloud image and the Ocean package. The Debian image needs cloud-init
+ConfigDrive support, curl, CA certificates and access to Debian package
+repositories. If the package server uses a private CA, add
+`installation.packageCAFile`. Give all controller replicas equivalent
+installation configurations and the same private `credentialKeyFile`
+containing 32 random bytes in unpadded base64url format.
+
+Ocean commissions the inspected node, submits a single-candidate Ironic
+allocation and pins the Debian image by SHA-256. Ironic receives an
+authenticated ConfigDrive request with the reserved IPv4, gateway and
+resolvers, hostname, agent configuration, and per-installation credential.
+The Ironic Python Agent downloads the exact pinned image over HTTPS.
+The agent bootstrap verifies the package's SHA-256 before installing it.
+Keep the ConfigDrive and deployment channel private through installation.
+The regional store keeps the credential digest. Enrollment becomes
+available when Ironic reports the matching installation active and the
+credential remains within its one-hour validity interval.
+
+The existing enrollment authority checks the agent's local key, address,
+MAC and Debian/runtime report before granting an individual certificate.
+Workloads become eligible after the agent presents that certificate over
+mTLS and publishes qualified capacity. Failed, expired or externally
+reallocated deployments require site intervention. Keep the committed
+deployment record during recovery. Already admitted hosts require an
+explicit reinstallation and identity recovery procedure.
+
+`RACK-01` exercises inventory and DNS. `RACK-02` tests commissioning
+requests against a TLS fixture and boots an actual Debian KVM guest with
+the submitted ConfigDrive. The `rack-install` profile combines these probes
+for `PROD-03` on the development platform. The `rack-site` profile can check
+the same scenario against actual rack hardware and site provisioning services.
+[Rack inventory acceptance protocol](../tests/e2e/protocol.md#rack-inventory-and-dns) · [Debian nsupdate](https://manpages.debian.org/trixie/bind9-dnsutils/nsupdate.1.en.html) · [Acceptance matrix](../acceptance.tsv)
+
 ## Leased host capacity and reservations
 
 An enrolled agent reports its current host capabilities every four seconds over mTLS. The coordinator checks the report against the approved inventory and publishes available capacity with a 15-second regional lease. Each host can declare its own `reserved` CPU and memory in the approval. The default reserves 100 millicores and 128 MiB. Revocation removes the availability key in the same transaction as the identity update.
@@ -2245,6 +2928,105 @@ Run `python3 lab/verify_function_fixtures.py --output FILE` for a local Podman c
 both Java revisions and the Node.js, .NET and Go fixtures. This check verifies
 each native trigger and the valid, missing and invalid key paths. The regional
 acceptance run uses the Java fixture for gateway, network and lifecycle checks.
+
+#### Prebuilt Functions ZIP verification
+
+The ZIP verification profile exercises two prebuilt Node.js packages and
+the regional package store. Each package places `host.json` at its root.
+The parser verifies the path layout, member types, checksums and expansion
+limits before publication. It admits archives up to 4 MiB compressed and
+32 MiB expanded, with at most 2,048 entries and 8 MiB per entry.
+The runtime extracts into a private tree and mounts the code read-only.
+The archive layout follows the native Functions packaging contract.
+[Microsoft Functions ZIP deployment](https://learn.microsoft.com/en-us/azure/azure-functions/deployment-zip-push)
+
+The package store seals chunks into the subscription's etcd namespace and
+publishes an immutable SHA-256 reference after the final chunk. A current
+worker identity and matching placement revision are needed to retrieve
+the archive. This probe exercises concurrent publication, misplaced
+ciphertext, cross-subscription reads, and removal of expired staging data.
+It also exercises deployment replay and restoration of the previous
+configuration on a worker-reported activation failure.
+
+To expose the opt-in SCM handler, set `region.functionScmDomain` on the
+regional replicas. Provide DNS and a trusted TLS certificate for each
+`<app>.<functionScmDomain>` host and route those hosts to the regional
+API. The Functions workload domain continues to route to its own
+ingress. Upload and status polling use bearer authentication. Register
+the cloud with `az cloud register --name ocean --endpoint-resource-manager
+"$ARM_ORIGIN"`. ARM discovery advertises its own origin as the App Service
+token audience when SCM is enabled. The handler treats an indexed native
+Functions host as the activation acknowledgement.
+
+Set `region.functionSlots` to `true` on each regional replica to enable
+named slots through the same SCM and ARM endpoints. Each slot gets its
+own `<app>-<slot>.<functionDomain>` workload hostname and
+`<app>-<slot>.<functionScmDomain>` SCM hostname. Provide DNS and trusted
+TLS for the SCM hostname. Route workload traffic through the operator's
+HTTPS ingress. The slot uses the parent's plan, pinned runtime and
+private subnet. Its host storage, native keys and package lifecycle are
+independent. A new slot is empty until it receives a ZIP package.
+
+Swap supports a named source slot and the `production` target with both
+packages indexed on the same runtime image. Packages and ordinary app
+settings move together. App settings named in the production app's
+`config/slotConfigNames` stay with their original site. Hostnames, network
+placement, shares and platform-managed credentials stay with their
+original site. Both runtimes restart. The operation completes after both
+workers confirm that their new releases indexed. A worker-reported
+activation failure fails the swap and schedules the previous releases
+on both workers. Repeating the accepted ARM request ID returns the same
+operation. Delete named slots before deleting their parent app.
+
+Run the tests on a host with rootless Podman and the pinned Functions and
+Azurite images. Supply a disposable etcd endpoint with mTLS and the PKI
+files `storage-ca.pem`, `lab-operator.pem` and `lab-operator.key`.
+
+```sh
+OCEAN_E2E_PROFILE=functions-zip-foundation \
+  OCEAN_E2E_ETCD_ENDPOINTS=https://127.0.0.1:2379 \
+  OCEAN_E2E_ETCD_PKI=/path/to/disposable-etcd-pki \
+  go test -tags=e2e -count=1 -run '^TestAcceptance$' -v ./tests/e2e
+```
+
+The [captured CLI request fixture](../tests/e2e/testdata/functions-zip-cli-requests.json)
+records production and slot uploads, configuration of sticky settings,
+asynchronous ARM slot operations and SCM polling from Azure CLI 2.93.0
+against a loopback protocol fixture. End-to-end CLI uploads and slot
+promotion have their own acceptance case, `PROFILE-02`.
+
+#### Regional ZIP and slot acceptance
+
+Use the running identity and storage lab with both enrolled storage workers,
+a healthy Ceph pool and Azure CLI 2.93.0 on the operator guest. Set up the
+private workload network and the regional public address pool as for the
+OCI Functions contract. The ZIP setup preloads the Node.js 22 runtime by
+digest and adds the SCM hostname pattern to the regional TLS certificates.
+The verifier installs DNS records and quota for its disposable tenant and
+removes them during cleanup.
+
+```sh
+make deb-agent
+python3 lab/prepare_functions.py --state "$LAB_STATE" \
+  --package bin/ocean-agent_0.1.0~dev12_amd64.deb --zip-slots
+OCEAN_E2E_STATE="$LAB_STATE" OCEAN_E2E_PROFILE=functions-zip-slots \
+  go test -tags=e2e -count=1 -run '^TestAcceptance$' -v ./tests/e2e
+```
+
+The operator guest uses the native CLI with a fresh cache and a signed tenant
+session. It publishes two packages via trusted SCM HTTPS and checks the
+completion statuses. An independent network namespace invokes both private
+endpoints with valid, missing and wrong Function keys. After a failed package
+activation the previous release must serve again. The slot swap must move
+code and ordinary settings, preserve each endpoint's sticky settings and key,
+and retain each address. Cleanup deletes the slot, app, plan, and disposable
+storage resources. The verifier records command timings, deployment
+operation IDs, response bodies without credentials, and the cleanup result in
+`evidence/functions-zip-slots.json`. [CLI command matrix](../tests/e2e/testdata/arm-contract.tsv)
+
+Azure CLI 2.93.0 attempts an automatic log configuration write after a
+failed ZIP activation. Ocean explicitly rejects the unsupported write
+and includes the recorded deployment failure in the response.
 
 ### Regional observability
 
@@ -2819,7 +3601,9 @@ An enrolled mTLS reporter submits fresh, delayed and already-expired
 measurements for two tenants. Azure CLI checks scoped reads and revocation.
 The probe verifies pool and endpoint approval, denies a stale replica
 configuration, measures API and etcd expiry, and stops telemetry while
-the regional API continues to serve the workload.
+the regional API continues to serve the workload. With Cost Management
+enabled, the same probe checks that the billing ledger accepts only eligible
+intervals and that removing the approved pool also closes billing reads.
 
 `WORKPLACE-62` uses stock Azure CLI to provision the real ARM resource and
 exercise tenant approval, operator admission, narrow diagnostic output,
@@ -2860,6 +3644,97 @@ OCEAN_E2E_KEYCLOAK_ADMIN_CLIENT="$DISPOSABLE_KEYCLOAK_ADMIN_CLIENT" \
 OCEAN_E2E_KEYCLOAK_ADMIN_SECRET="$DISPOSABLE_KEYCLOAK_ADMIN_SECRET_FILE" \
 go test -mod=readonly -tags=e2e -count=1 -v -run '^TestAcceptance$' ./tests/e2e
 ```
+
+### Cost Management
+
+Enable the optional profile on the regional API replicas with the independent
+telemetry store and the container workload provider. Set
+`region.costManagement` to the same configuration on each replica.
+
+```json
+{
+  "currency": "CHF",
+  "cpuPerVCPUHour": "36.000000",
+  "memoryPerGiBHour": "0.360000"
+}
+```
+
+The example uses the lab tariff so short-lived workloads produce visible
+amounts. Currency is CHF, EUR or USD. Rates are decimal strings with at most
+six fractional places and are fixed for the life of the ledger. A replica with
+different rates cannot write or report priced usage for that ledger.
+
+The `cpu-vcpu-hour` meter uses the measured change in Linux
+`cpu.stat` CPU time. The `memory-gib-hour` meter uses the closing
+`memory.current` sample multiplied by the measured interval. Each admitted
+interval spans 100 ms through 5 seconds. UTC midnight divides the interval
+between daily buckets. The CPU split conserves the counter total and assigns
+any fractional microsecond remainder to the later day. Queued samples are
+applied in order per resource and the committed endpoint prevents duplicate
+or overlapping charges. Old samples without the interval fields still
+feed monitoring. Only measured intervals accepted by the ledger contribute
+to costs. Monitor telemetry gaps for missing measurements.
+
+Daily counters have their own leases in the telemetry store. Azure queries
+cover the latest 90 UTC calendar days, including the current day. The
+daily charge can continue to change until delayed samples arrive. The
+counters remain readable after the raw observations expire and after a
+container group or Function is deleted. Upgrade regional API replicas
+before enabling the new interval fields on upgraded workers.
+
+Use Azure CLI 2.93.0 with the regional ARM audience and
+`Microsoft.CostManagement/query` API version `2025-03-01`. The endpoint
+accepts subscription and resource group scopes. Subscription members
+can query the whole subscription. A scoped Reader can query an explicitly
+granted resource group. Use `Usage` or `ActualCost`, a single
+`PreTaxCost` sum, and `None` or `Daily` granularity. Group by
+`ResourceId`, `MeterId` or both. `Custom` takes inclusive UTC calendar
+dates at midnight and supports up to 31 days. `MonthToDate` and
+`TheLastMonth` select UTC month windows. Empty windows return HTTP 204.
+The service returns typed columns and numeric amounts, rounding each
+aggregate once to six decimal places using half-up rounding. A query
+can inspect up to 4,096 source records and return up to 4,096 rows.
+[Azure Cost Management Query API](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage?view=rest-cost-management-2025-03-01)
+
+```sh
+cat > cost-query.json <<'JSON'
+{
+  "type": "Usage",
+  "timeframe": "MonthToDate",
+  "dataset": {
+    "granularity": "None",
+    "aggregation": {"totalCost": {"name": "PreTaxCost", "function": "Sum"}},
+    "grouping": [
+      {"type": "Dimension", "name": "ResourceId"},
+      {"type": "Dimension", "name": "MeterId"}
+    ]
+  }
+}
+JSON
+az rest --method post --body @cost-query.json \
+  --url "$OCEAN_ARM_ENDPOINT/subscriptions/$OCEAN_SUBSCRIPTION_ID/providers/Microsoft.CostManagement/query?api-version=2025-03-01"
+```
+
+Run acceptance on the regional identity lab with at least one live
+enrolled compute worker and the private workload network.
+
+```sh
+make deb-agent
+python3 lab/prepare_telemetry.py --state "$LAB_STATE" \
+  --package bin/ocean-agent_0.1.0~dev12_amd64.deb --cost-management
+OCEAN_E2E_PROFILE=cost-management OCEAN_E2E_STATE="$LAB_STATE" \
+  go test -tags=e2e -count=1 -run '^TestAcceptance$' -v ./tests/e2e
+```
+
+The live run starts two metered private containers. It compares the CLI
+queries with reference calculations from the raw cgroup measurements,
+checks that a group Reader cannot query wider scopes or retain access
+after revocation, and verifies historical results after deletion. The runner
+collects `evidence/cost-management.json`. The separate
+`cost-management-foundation` profile uses disposable mTLS etcd to
+check a known dataset around midnight, concurrent delivery, retained
+totals and mismatched tariff protection.
+[End-to-end protocol](../tests/e2e/protocol.md#lab-profiles)
 
 ### Local placement and autoscaling
 

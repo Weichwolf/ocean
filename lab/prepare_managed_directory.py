@@ -12,6 +12,7 @@ from verify_agent_package import INSTALL
 
 CONTROLLERS = ("farm-1-node-01", "farm-1-node-02")
 CLIENT = "farm-1-node-03"
+NETWORK = b'{"privateFabric":"work0","protectedPrefixes":["10.231.0.0/16","10.233.0.0/16","10.234.0.0/16","169.254.0.0/16"]}\n'
 LOAD = r'''
 set -eu
 cd /
@@ -41,6 +42,8 @@ def main():
             # The test supplies its own regional origin, enrollment and network configuration.
             ssh(state, host, "OCEAN_AGENT_DEFER_START=1\n" + INSTALL, package, timeout=300)
             ssh(state, host, LOAD, image, timeout=180)
+            ssh(state, host, "test -f /etc/ocean-agent/workload-network.json || "
+                "sudo install -m 0644 /dev/stdin /etc/ocean-agent/workload-network.json", NETWORK)
         print(f"Prepared {host}.", flush=True)
 
     with ThreadPoolExecutor(max_workers=3) as executor:

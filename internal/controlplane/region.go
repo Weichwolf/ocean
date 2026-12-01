@@ -17,7 +17,9 @@ import (
 
 	"github.com/Weichwolf/ocean/internal/arm"
 	"github.com/Weichwolf/ocean/internal/config"
+	"github.com/Weichwolf/ocean/internal/costmanagement"
 	"github.com/Weichwolf/ocean/internal/enrollment"
+	"github.com/Weichwolf/ocean/internal/functions"
 	"github.com/Weichwolf/ocean/internal/identity"
 	"github.com/Weichwolf/ocean/internal/service"
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -32,27 +34,33 @@ type settings struct {
 }
 
 type regionConfig struct {
-	Name                string                    `json:"name"`
-	InitialCell         string                    `json:"initialCell"`
-	OperationController *bool                     `json:"operationController"`
-	Etcd                etcdConfig                `json:"etcd"`
-	PublicIPv4Addresses []netip.Addr              `json:"publicIPv4Addresses"`
-	ApplicationGateways *applicationGatewayConfig `json:"applicationGateways"`
-	WireGuard           *wireGuardConfig          `json:"wireGuard"`
-	Workloads           *workloadConfig           `json:"workloads"`
-	Storage             *storageConfig            `json:"storage"`
-	SMBMembers          []smbBinding              `json:"smbMembers,omitempty"`
-	VirtualMachines     *vmConfig                 `json:"virtualMachines,omitempty"`
-	DesktopLaunch       *desktopLaunchConfig      `json:"desktopLaunch,omitempty"`
-	Telemetry           *telemetryConfig          `json:"telemetry"`
-	HostedWorkplace     *hostedRegionPolicy       `json:"hostedWorkplace,omitempty"`
-	DeletionLedgerEtcd  *etcdConfig               `json:"deletionLedgerEtcd,omitempty"`
-	AuditRetention      int64                     `json:"auditRetentionSeconds,omitempty"`
-	FunctionPlans       bool                      `json:"functionPlans"`
-	FunctionDomain      string                    `json:"functionDomain,omitempty"`
-	FunctionRegistry    string                    `json:"functionRegistry,omitempty"`
-	ManagedDirectories  *enrollment.Capacity      `json:"managedDirectories,omitempty"`
-	DirectoryFenceKey   string                    `json:"directoryFencePublicKeyFile,omitempty"`
+	Name                string                     `json:"name"`
+	InitialCell         string                     `json:"initialCell"`
+	OperationController *bool                      `json:"operationController"`
+	Etcd                etcdConfig                 `json:"etcd"`
+	PublicIPv4Addresses []netip.Addr               `json:"publicIPv4Addresses"`
+	ApplicationGateways *applicationGatewayConfig  `json:"applicationGateways"`
+	WireGuard           *wireGuardConfig           `json:"wireGuard"`
+	IPsec               *ipsecConfig               `json:"ipsec,omitempty"`
+	Workloads           *workloadConfig            `json:"workloads"`
+	Storage             *storageConfig             `json:"storage"`
+	SMBMembers          []smbBinding               `json:"smbMembers,omitempty"`
+	VirtualMachines     *vmConfig                  `json:"virtualMachines,omitempty"`
+	DesktopLaunch       *desktopLaunchConfig       `json:"desktopLaunch,omitempty"`
+	Telemetry           *telemetryConfig           `json:"telemetry"`
+	CostManagement      *costmanagement.RateConfig `json:"costManagement,omitempty"`
+	FunctionPlans       bool                       `json:"functionPlans"`
+	FunctionDomain      string                     `json:"functionDomain,omitempty"`
+	FunctionRegistry    string                     `json:"functionRegistry,omitempty"`
+	FunctionSCMDomain   string                     `json:"functionScmDomain,omitempty"`
+	FunctionSlots       bool                       `json:"functionSlots,omitempty"`
+	GeoReplicaSets      bool                       `json:"geoReplicaSets,omitempty"`
+	ManagedDirectories  *enrollment.Capacity       `json:"managedDirectories,omitempty"`
+	DirectoryFenceKey   string                     `json:"directoryFencePublicKeyFile,omitempty"`
+	RackProvisioning    *rackProvisioningConfig    `json:"rackProvisioning,omitempty"`
+	HostedWorkplace     *hostedRegionPolicy        `json:"hostedWorkplace,omitempty"`
+	DeletionLedgerEtcd  *etcdConfig                `json:"deletionLedgerEtcd,omitempty"`
+	AuditRetention      int64                      `json:"auditRetentionSeconds,omitempty"`
 }
 
 type etcdConfig struct {
@@ -85,13 +93,26 @@ func Load(path string) (config.Server, service.Hooks, error) {
 	if cfg.Region != nil && cfg.Region.HostedWorkplace != nil && cfg.Region.HostedWorkplace.DeletionLedger == nil {
 		return config.Server{}, service.Hooks{}, errors.New("hosted workplace requires a separate deletion ledger")
 	}
+	if cfg.Region != nil && cfg.Region.RackProvisioning != nil && cfg.HostEnrollment == nil {
+		return config.Server{}, service.Hooks{}, errors.New("rack provisioning requires host enrollment")
+	}
 	if cfg.Region != nil && cfg.Region.ManagedDirectories != nil &&
 		(cfg.Identity == nil || cfg.Identity.Onboarding == nil || cfg.Identity.Cloud == nil ||
 			cfg.Region.Workloads == nil || !validCapacity(*cfg.Region.ManagedDirectories)) {
 		return config.Server{}, service.Hooks{}, errors.New("managed directories require tenant onboarding, workload placement and positive controller capacity")
 	}
-	if cfg.Region != nil && (cfg.Region.ApplicationGateways != nil || cfg.Region.WireGuard != nil || cfg.Region.Workloads != nil || cfg.Region.Storage != nil || cfg.Region.Telemetry != nil) && cfg.HostEnrollment == nil {
+	if cfg.Region != nil && (cfg.Region.ApplicationGateways != nil || cfg.Region.WireGuard != nil || cfg.Region.IPsec != nil ||
+		cfg.Region.Workloads != nil || cfg.Region.Storage != nil || cfg.Region.Telemetry != nil) && cfg.HostEnrollment == nil {
 		return config.Server{}, service.Hooks{}, errors.New("gateway and workload execution require enrolled hosts")
+	}
+	if cfg.Region != nil && cfg.Region.FunctionSCMDomain != "" && (!functions.ValidSCMDomain(cfg.Region.FunctionSCMDomain) ||
+		cfg.Region.FunctionSCMDomain == cfg.Region.FunctionDomain || !cfg.Region.FunctionPlans || cfg.Region.FunctionDomain == "" ||
+		cfg.Region.Workloads == nil || cfg.Region.Storage == nil || cfg.Identity == nil || cfg.Identity.Cloud == nil ||
+		cfg.Identity.Cloud.StorageEndpoint == "") {
+		return config.Server{}, service.Hooks{}, errors.New("Functions SCM requires a dedicated DNS domain, workload execution, storage, and the ARM Functions service")
+	}
+	if cfg.Region != nil && cfg.Region.FunctionSlots && cfg.Region.FunctionSCMDomain == "" {
+		return config.Server{}, service.Hooks{}, errors.New("Functions slots require the authenticated SCM endpoint")
 	}
 	var hooks service.Hooks
 	var hosts *enrollment.Authority
@@ -99,6 +120,9 @@ func Load(path string) (config.Server, service.Hooks, error) {
 	if cfg.Identity != nil {
 		if cfg.Identity.Onboarding != nil && cfg.Region == nil {
 			return config.Server{}, service.Hooks{}, errors.New("tenant onboarding requires a regional store")
+		}
+		if cfg.Region != nil && cfg.Region.FunctionSCMDomain != "" {
+			cfg.Identity.Cloud.FunctionsSCMDomain = cfg.Region.FunctionSCMDomain
 		}
 		compatibility, err = cfg.Identity.OpenCompatibility()
 		if err != nil {
@@ -140,14 +164,24 @@ func Load(path string) (config.Server, service.Hooks, error) {
 				if region.auditRetention != 0 {
 					go region.reconcileAuditRetention(ctx, logger)
 				}
+				if cfg.Region.GeoReplicaSets {
+					go region.reconcileGeoReplicaSets(ctx, logger)
+				}
 				if region.workloads != nil {
 					go region.reconcileReplicaSets(ctx, logger)
+					go region.reconcileFederatedPlacements(ctx, logger)
+				}
+				if cfg.Region.FunctionSCMDomain != "" {
+					go region.reconcileFunctionPackageStages(ctx, logger)
 				}
 				if region.vms != nil {
 					go region.reconcileVMFences(ctx, logger)
 				}
 				if cfg.Region.ManagedDirectories != nil {
 					go region.reconcileManagedDirectories(ctx, logger)
+				}
+				if region.rack != nil {
+					go region.reconcileRackHosts(ctx, logger)
 				}
 				region.reconcileOperations(ctx, logger)
 			}
@@ -200,9 +234,18 @@ func Load(path string) (config.Server, service.Hooks, error) {
 				resources := arm.Server{Origin: cfg.Identity.Cloud.ResourceManager, Location: cfg.Region.Name, StorageSuffix: cfg.Identity.Cloud.StorageEndpoint,
 					Authenticate: compatibility.AuthenticateARM, Groups: region, Roles: region, Operations: region, Monitor: region, Inventory: region, Networks: region, Deployments: region,
 					GatewayDeployments: region, SiteConnections: region, FunctionPlans: cfg.Region.FunctionPlans, PrincipalExists: compatibility.RolePrincipalExists}
+				if region.cost != nil {
+					resources.CostManagement = region
+				}
+				if region.ipsec != nil {
+					resources.VPN = region
+				}
 				if region.workloads != nil {
 					resources.Containers = region
 					resources.ReplicaSets = region
+				}
+				if cfg.Region.GeoReplicaSets {
+					resources.GeoReplicaSets = region
 				}
 				if region.storage != nil {
 					resources.Storage = region
@@ -231,6 +274,14 @@ func Load(path string) (config.Server, service.Hooks, error) {
 					resources.Functions = region
 					resources.FunctionDomain = cfg.Region.FunctionDomain
 					resources.FunctionRegistry = cfg.Region.FunctionRegistry
+					if cfg.Region.FunctionSCMDomain != "" {
+						resources.FunctionPackages = region
+						resources.FunctionSCMDomain = cfg.Region.FunctionSCMDomain
+						resources.AuthenticateSCM = compatibility.AuthenticateFunctionSCM
+					}
+					if cfg.Region.FunctionSlots {
+						resources.FunctionSlots = region
+					}
 				}
 				hooks.Handler = resources.Handler(compatibility.Handler())
 			}
@@ -256,6 +307,7 @@ type Region struct {
 	publicIPv4        []netip.Addr
 	gatewayControl    *gatewayControl
 	wireGuard         *wireGuardConfig
+	ipsec             *ipsecControl
 	workloads         *workloadControl
 	directoryCapacity enrollment.Capacity
 	directoryFencer   ed25519.PublicKey
@@ -267,6 +319,8 @@ type Region struct {
 	hosted            *hostedRegionPolicy
 	deletionLedger    *hostedLedger
 	auditRetention    time.Duration
+	cost              *costManagementControl
+	rack              *rackProvisioning
 	cell              string
 }
 
@@ -288,6 +342,17 @@ func openRegion(cfg regionConfig) (*Region, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.CostManagement != nil && (cfg.Telemetry == nil || cfg.Workloads == nil) {
+		return nil, errors.New("cost management requires workload execution and the independent telemetry store")
+	}
+	rackProvisioning, err := openRackProvisioning(cfg.RackProvisioning)
+	if err != nil {
+		return nil, err
+	}
+	cost, err := openCostManagement(cfg.CostManagement)
+	if err != nil {
+		return nil, err
+	}
 	publicIPv4, err := configuredPublicIPs(cfg.PublicIPv4Addresses)
 	if err != nil {
 		return nil, err
@@ -297,6 +362,10 @@ func openRegion(cfg regionConfig) (*Region, error) {
 		return nil, err
 	}
 	wireGuard, err := configureWireGuard(cfg.WireGuard, gatewayControl)
+	if err != nil {
+		return nil, err
+	}
+	ipsec, err := openIPsec(cfg.IPsec, publicIPv4)
 	if err != nil {
 		return nil, err
 	}
@@ -342,9 +411,10 @@ func openRegion(cfg regionConfig) (*Region, error) {
 		_ = client.Close()
 		return nil, fmt.Errorf("open telemetry backend: %w", err)
 	}
-	region := &Region{name: cfg.Name, client: client, telemetry: telemetry, root: root, keys: keys, values: values, publicIPv4: publicIPv4,
-		gatewayControl: gatewayControl, wireGuard: wireGuard, workloads: workloads, storage: storage, cell: cfg.InitialCell,
-		directoryFencer: directoryFencer, vms: vms, desktopLaunch: desktopLaunch, smb: smbMembers, auditRetention: auditRetention, hosted: cfg.HostedWorkplace}
+	region := &Region{name: cfg.Name, client: client, telemetry: telemetry, cost: cost, root: root, keys: keys, values: values, publicIPv4: publicIPv4,
+		gatewayControl: gatewayControl, wireGuard: wireGuard, ipsec: ipsec, workloads: workloads, storage: storage, cell: cfg.InitialCell,
+		directoryFencer: directoryFencer, vms: vms, desktopLaunch: desktopLaunch, smb: smbMembers, rack: rackProvisioning,
+		auditRetention: auditRetention, hosted: cfg.HostedWorkplace}
 	region.deletionLedger, err = cfg.openDeletionLedger(root)
 	if err != nil {
 		_ = region.close()
@@ -412,6 +482,9 @@ func (region *Region) bootstrap(ctx context.Context) error {
 		return err
 	}
 	if err := region.bootstrapWireGuard(ctx); err != nil {
+		return err
+	}
+	if err := region.bootstrapIPsec(ctx); err != nil {
 		return err
 	}
 	if err := region.bootstrapWorkloads(ctx); err != nil {
