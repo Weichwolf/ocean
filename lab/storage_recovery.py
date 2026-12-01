@@ -13,7 +13,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from region import ARM, DEST, ETCD_ROOT, ETCD_SHA, GRAPH, IDENTITY, NODES, OAUTH, OPERATOR, ROOT, VIP, etcdctl, eventually, leaf, ssh, upload
-from storage import FILES, POOL, command, private_file
+from storage import FILES, POOL, command, prepare_client_tools, private_file
 
 RECOVERY = "farm-1-node-04"
 IP = "10.231.1.14"
@@ -111,6 +111,7 @@ def recovery_backup(state, directory, volume):
 
 
 def verify_recovery(state, share, volume, invoke, archive):
+    prepare_client_tools(state, RECOVERY)
     run_id = uuid4().hex[:10]
     directory = state / "recovery-backups" / f"copy-{run_id}"
     directory.mkdir(mode=0o700, parents=True)
@@ -150,8 +151,6 @@ def verify_recovery(state, share, volume, invoke, archive):
         op_path = f"/opt/ocean-recovery-client-{run_id}"
         upload(state, OPERATOR, {"resolver.hosts": hosts}, op_path)
         checked = invoke("metadata-check", f"{op_path}/resolver.hosts")
-        ssh(state, RECOVERY, "sudo env OCEAN_AGENT_DEFER_START=1 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "
-            "ceph-common cryptsetup-bin e2fsprogs && sudo apt-get clean")
         backend = {"pool": POOL, "client": CLIENT, "cephConfig": f"{namespace}/ceph.conf", "keyring": f"{namespace}/ceph.key", "mountRoot": f"{namespace}/mounts"}
         credentials = command(state, ["ceph", "auth", "get", f"client.{CLIENT}"])
         with tempfile.TemporaryDirectory(prefix="ocean-restore-test-") as tmp:
@@ -163,6 +162,7 @@ def verify_recovery(state, share, volume, invoke, archive):
                                      "bin/storage.test": binary.read_bytes()}, namespace, owner="root")
         args = ["sudo", "env", f"OCEAN_E2E_RBD_CONFIG={namespace}/rbd.json", f"OCEAN_E2E_RBD_KEY={output}",
                 f"OCEAN_E2E_RBD_ID={mounted_copy}", f"OCEAN_E2E_RBD_BACKUP={namespace}/volume.rbd", "OCEAN_E2E_RBD_MODE=recovery-copy",
+                "OCEAN_E2E_RBD_READ_USER=ocean",
                 f"OCEAN_E2E_RBD_CHECKSUM={share['checksum']}", f"{namespace}/bin/storage.test", "-test.run=^TestEncryptedRBDDataPath$", "-test.v"]
         shell_arg = shlex.join(args)
         logs = ssh(state, RECOVERY, f'if result=$({shell_arg} 2>&1); then printf "%s\\n" "$result"; '

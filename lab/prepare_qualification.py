@@ -15,7 +15,8 @@ from prepare_functions import prepare as prepare_functions
 from prepare_storage_provider import WORKERS, prepare as prepare_storage
 from prepare_telemetry import configure_worker, deploy_store, live_compute_hosts
 from region import ARM, DEST, deploy as deploy_region, eventually, ssh, upload
-from storage import prepare as prepare_ceph
+from storage import prepare as prepare_ceph, prepare_client_tools
+from storage_recovery import RECOVERY
 from verify_agent_package import INSTALL
 from verify_container_groups import pinned_image
 from verify_enrollment import agent_command, wait_ready
@@ -47,13 +48,14 @@ def enroll_workers(state, package):
 
 
 def prepare(state, etcd, keycloak, azure_cli, package, registry_port):
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=3) as pool:
         def storage():
             for host in ("farm-1-node-07", "farm-1-node-08", "farm-1-node-09"):
                 eventually(lambda: ssh(state, host, "cloud-init status --wait", timeout=25), 100)
             prepare_ceph(state, True)
 
         backend = pool.submit(storage)
+        recovery = pool.submit(prepare_client_tools, state, RECOVERY)
         deploy_region(state, etcd)
         deploy_database(state)
         deploy_identity(state, keycloak)
@@ -62,6 +64,7 @@ def prepare(state, etcd, keycloak, azure_cli, package, registry_port):
         prepare_ingress(state, package)
         prepare_containers(state, package, WORKERS)
         backend.result()
+        recovery.result()
     prepare_storage(state, package)
     prepare_functions(state, package, None, registry_port, node_only=True)
     image = pinned_image("nginx")

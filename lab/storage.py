@@ -116,6 +116,17 @@ mon warn on pool no redundancy = true
     return fsid, material
 
 
+def prepare_client_tools(state, node):
+    packages = "ceph-common cryptsetup-bin e2fsprogs"
+    ssh(state, node, f"""
+if [ "$(dpkg-query -W -f='${{db:Status-Status}}' {packages} 2>/dev/null)" != installedinstalledinstalled ]; then
+    sudo apt-get update -qq &&
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends {packages} &&
+    sudo apt-get clean
+fi
+""", timeout=420)
+
+
 def prepare_monitor(state, node, material):
     upload(state, node, material, FILES, owner="ceph")
     ssh(state, node, f"""set -eu
