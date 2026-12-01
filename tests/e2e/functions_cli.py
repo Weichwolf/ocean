@@ -134,11 +134,15 @@ def exercise(settings, matrix, fixture, phase, images, runtime="v1", parallel_cr
             finally:
                 command(cli, reader_roles, contract.version, {"id": grant["id"]}, "role-delete")
             return {"readerCanReadApp": True, "readerKeyReadDenied": True, "readerKeyWriteDenied": True}
-        if phase == "update":
+        if phase in ("update", "configure-egress"):
             run("function-settings-set")
             settings_list = {item["name"]: item["value"] for item in run("function-settings-list")}
             if settings_list.get("OCEAN_SETTING") != state["setting"]:
                 raise RuntimeError("the effective Functions environment did not match its ARM configuration")
+            if phase == "configure-egress":
+                if settings_list.get("OCEAN_OBSERVER_URL") != state["observer"]:
+                    raise RuntimeError("the external source address observer was not configured")
+                return {"settingsRoundTrip": True}
             run("function-container-set", image=images["v2"])
             shown = run("function-container-show")
             if not any(item["value"].removeprefix("DOCKER|") == images["v2"] for item in shown):
@@ -210,7 +214,7 @@ def main():
     parser.add_argument("--fixture", required=True, type=Path)
     parser.add_argument("--images", required=True, type=Path)
     parser.add_argument("--phase", required=True,
-                        choices=("setup", "stage", "create", "inspect", "authorize", "update", "publish", "egress", "integrate",
+                        choices=("setup", "stage", "create", "inspect", "authorize", "update", "configure-egress", "publish", "egress", "integrate",
                                  "integration-status", "start", "stop", "restart", "cleanup"))
     parser.add_argument("--runtime", choices=("v1", "node"), default="v1")
     parser.add_argument("--parallel-create", action="store_true")

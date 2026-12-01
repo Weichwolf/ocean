@@ -8,5 +8,29 @@
   "httpMaxMilliseconds": 4000,
   "apiReadP95Milliseconds": 5000,
   "maxProvisionMilliseconds": 120000,
-  "telemetryDelayMilliseconds": 60000
+  "telemetryDelayMilliseconds": 60000,
+  "resilience": {
+    "maxLoadSeconds": 1500,
+    "controlPhaseMilliseconds": 60000,
+    "keycloakRecoveryMilliseconds": 75000,
+    "postgresIdentityRecoveryMilliseconds": 120000,
+    "egressRecoveryMilliseconds": 8000,
+    "dnsRecoveryMilliseconds": 5000,
+    "writerRecoveryMilliseconds": 90000,
+    "backupRestoreMilliseconds": 180000,
+    "managementQuorumRecoveryMilliseconds": 120000,
+    "storageQuorumRecoveryMilliseconds": 180000,
+    "maintenanceNodeMilliseconds": 150000,
+    "maxUnavailabilityMilliseconds": {
+      "externalPaths": 12000,
+      "management": 12000,
+      "identity": 12000,
+      "quorums": 75000,
+      "writerFence": 150000,
+      "backupRestore": 12000,
+      "maintenance": 12000,
+      "virtualDomain": 12000
+    },
+    "domainRecoveryMilliseconds": 12000
+  }
 }

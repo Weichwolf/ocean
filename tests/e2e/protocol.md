@@ -45,6 +45,7 @@ Keep workload source and runtime configuration beside each Containerfile. Keep l
 | `single-farm-3` | Smoke tests, automatic enrollment, management quorum, and local service checks |
 | `scale-16` | Sixteen small nodes, mixed RAM and CPU profiles, placement, and worker drain |
 | `development-load` | Measure the unmodified Azure CLI, concurrent provisioning, external workload traffic, quotas, tenant isolation, and telemetry under a declared regional load |
+| `development-resilience` | Qualify regional paths, management, identity, persistent workload recovery, and rolling upgrades during mixed traffic |
 | `geo-4x3` | Four independent KVM farms with native WireGuard pairing, routed TLS and origin farm failure |
 | `geo-4x4` | Repeat integrated mesh and service failure checks with four additional enrolled nodes |
 | `geo-continuity` | Repeat the customer and mesh faults before and after first-boot enrollment on the same four-farm lab |
@@ -412,6 +413,52 @@ Scoped Azure Monitor CPU and memory samples and the successful Function
 request counts must be available within 60 seconds of the end of the
 combined load. The probe deletes the fixtures and checks released ACI
 quota. The report and TSV record the measured results and pass limits.
+
+### Development platform resilience
+
+Run `PROD-01` with the same regional infrastructure and pinned clients.
+Use the `storage-ha` profile with two vCPUs available on each enrolled
+storage worker. This permits a 250-millicore replacement writer alongside
+the three ACI instances and the 750-millicore Function on the survivor.
+Use a new or prepared lab with the previous agent release on the two
+gateway guests. Prepare the Node.js Function fixture from this checkout,
+provide a newer agent package and the pinned etcd archive, and supply the
+completed `PROD-03` report directory from the rack development profile.
+
+```sh
+OCEAN_E2E_PROFILE=development-resilience OCEAN_E2E_STATE="$OCEAN_LAB_STATE" \
+  OCEAN_E2E_ETCD_ARCHIVE="$OCEAN_ETCD_ARCHIVE" OCEAN_E2E_PACKAGE="$NEXT_AGENT_DEB" \
+  OCEAN_E2E_RACK_QUALIFICATION="$RACK_REPORT_DIRECTORY" \
+  go test -tags=e2e -count=1 -v -timeout=35m ./tests/e2e -run '^TestAcceptance$'
+```
+
+The external clients offer four requests per second each to the ACI
+and Functions workloads throughout the fault campaign. Every phase
+records attempted and successful requests, p95 and maximum latency, and
+the longest consecutive unavailable window at that rate. Successful
+requests have a one-second p95 and a four-second maximum. The
+[development profile](testdata/development-profile.json) defines the
+separate interruption and recovery limits. Management, identity,
+gateway, external path, restore, and maintenance workloads allow a
+maximum 12-second unavailable window. Deliberate quorum and single
+writer failure phases have separate bounds for the dependent workloads.
+
+The external Function calls an independent source observer through the
+reserved NAT IPv4. The probe cuts one uplink, one authoritative DNS
+responder, and then power to the active gateway guest in separate
+faults. It checks the source address, fresh DNS, and the cached
+endpoint. Additional phases verify Azure CLI management while losing a
+voter, fresh Keycloak sign-ins and the PostgreSQL watchdog, independent
+management and Ceph quorum behavior, and recovery of acknowledged data
+after an out-of-band writer fence. The restore phase applies a metadata
+snapshot and encrypted volume checkpoint in the dedicated recovery
+guest with deliberate wrong-key and foreign-tenant checks.
+
+The rolling phase upgrades the Debian agent on each gateway in turn and
+verifies its new boot ID, enrollment health, surviving management,
+workload and fixed-egress paths, and a healthy quorum before continuing.
+The report also records the `PROD-03` first boot and disk reboot timings
+and verifies the rejected unidentified host.
 
 ### Rack inventory and DNS
 
