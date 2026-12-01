@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 from region import ARM, DEST, NODES, OPERATOR, ROOT, VIP, ca, leaf, run, ssh, upload
 from verify_operations import wait_api
 from verify_workplace_debian import GUEST
-from verify_workplace_desktop_placement import private_ssh
+from verify_workplace_desktop_placement import pin_desktop_key, private_ssh
 from verify_workplace_tenants import POLICY
 
 
@@ -171,12 +171,10 @@ def verify(state):
     employees = json.loads(ssh(state, OPERATOR, shlex.join(["cat", fixture])))["employees"]
     limit = json.loads(POLICY.read_text())["desktopInteractiveMilliseconds"]
     configs = region_admission(state, scope, desktops)
-    key = (state / "desktop-image/known_hosts").read_text().split()
     ingress = ca(state / "region-pki", "ingress-ca")[0].read_bytes()
     observed = []
     with tempfile.TemporaryDirectory(prefix="ocean-workplace-rdp-") as name:
-        known_hosts = Path(name) / "known_hosts"
-        known_hosts.write_text("workplace-image " + " ".join(key[1:3]) + "\n")
+        known_hosts = pin_desktop_key(state, Path(name) / "known_hosts")
         for vm in desktops:
             client = private_ssh(state, vm["address"], known_hosts)
             pin = configure_guest(client, configs[vm["name"]], ingress, shares["member"])

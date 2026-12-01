@@ -12,6 +12,7 @@ from prepare_workplace_vm_catalog import prepare as prepare_catalog
 from region import OPERATOR, ROOT, eventually, ssh, upload
 from verify_onboarding import prepare_operator_client
 from verify_workplace_debian import GUEST, GUEST_PROGRAM
+from verify_workplace_desktop_placement import creation_timing
 from verify_workplace_tenants import POLICY, client_join, operator_arguments
 
 
@@ -36,12 +37,18 @@ def verify(state):
     writer = next(controller for controller in scope["controllers"] if controller["writer"])
     domain = {"domain": scope["domain"], "controller": writer["dnsName"]}
 
-    def probe(action, **values):
-        config = {"address": vm["address"], "probePassword": secret["password"], "request": {"action": action} | values}
+    def probe(action, response_seconds=14, **values):
+        config = {"address": vm["address"], "probePassword": secret["password"], "responseSeconds": response_seconds,
+                  "request": {"action": action} | values}
         args = ["python3", "-B", f"{GUEST_PROGRAM}/{client}"]
-        return json.loads(ssh(state, GUEST, shlex.join(args), json.dumps(config).encode(), timeout=26))
+        return json.loads(ssh(state, GUEST, shlex.join(args), json.dumps(config).encode(), timeout=response_seconds+18))
 
-    before = eventually(lambda: probe("identity"), 105)
+    probe_started = time.monotonic()
+    probe_limit = limits["serverCoreProbeReadyMilliseconds"]
+    before = eventually(lambda: probe("identity"), probe_limit/1000)
+    probe_elapsed = round((time.monotonic()-probe_started)*1000)
+    if probe_elapsed > probe_limit:
+        raise RuntimeError("the native Windows probe did not become available within its readiness limit")
     machine = "WORKPLACECORE"
     if before["machine"] != machine or str(UUID(before["machineUUID"])) != vm["vmUUID"] or before["build"] != "26100":
         raise RuntimeError("the native Server Core identity differs from the regional VM identity")
@@ -53,7 +60,7 @@ def verify(state):
         try:
             authorization = client_join(state, machine, handoff, "join")
             request = json.loads(ssh(state, OPERATOR, shlex.join(["cat", handoff])))
-            probe("join", **domain, dns=writer["privateIPv4"], principal=authorization["userPrincipalName"],
+            probe("join", 60, **domain, dns=writer["privateIPv4"], principal=authorization["userPrincipalName"],
                   password=request["password"])
         except Exception as failure:
             try:
@@ -81,12 +88,14 @@ def verify(state):
     fixture = (state / "workplace-fixture").read_text().strip()
     employees = json.loads(ssh(state, OPERATOR, shlex.join(["cat", fixture])))["employees"]
     grants = [account | {"password": employees[account["role"]]["password"]} for account in scope["accounts"]]
-    observed = probe("verify-staff", domain=scope["domain"], accounts=grants)["staff"]
+    observed = probe("verify-staff", 40, domain=scope["domain"], accounts=grants)["staff"]
     if ({(item["userPrincipalName"], item["groupSID"]) for item in observed if item["nativeLogon"]} !=
             {(item["userPrincipalName"], item["groupSID"]) for item in grants}):
         raise RuntimeError("the OS did not return both scoped Windows workforce grants")
     media = json.loads((state / "server-core/media.json").read_text())
-    proof = vm | {"build": after["build"], "installationMediaSHA256": media["installationMediaSHA256"],
+    proof = vm | creation_timing(state, scope, vm) | {
+                  "probeReadyMilliseconds": probe_elapsed, "probeReadyLimitMilliseconds": probe_limit,
+                  "build": after["build"], "installationMediaSHA256": media["installationMediaSHA256"],
                   "bootChanged": True, "machineSecureChannel": True, "sharedDomain": True,
                   "staff": observed, "joinAuthorizationClosed": True, "joinMilliseconds": elapsed,
                   "joinLimitMilliseconds": limits["serverCoreJoinMilliseconds"]}

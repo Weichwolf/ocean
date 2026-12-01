@@ -575,13 +575,16 @@ is 180 seconds.
 `WORKPLACE-67` registers the Windows Server 2025 Core evaluation image
 and checks that the native Windows identity agrees with the regional VM,
 NIC, and disk. ARM provisioning and readback have a 900-second limit.
+The native probe must respond within 480 seconds after ARM readiness.
 From the private Debian client, the encrypted SMB fixture submits a
 scoped machine join and verifies a new Windows boot and a live machine
 secure channel after that boot. The join, reboot, and authorization
 closure have a combined 240-second limit. After reboot, Windows must
 return the two expected native workforce security group grants. The VM
 catalog step pins and stages both base images on the enrolled KVM
-workers. Keep the media and fixture credentials in the private lab state.
+workers. The report uses the regional creation operation to preserve
+the original VM startup timings across CLI replays. Keep the media and
+fixture credentials in the private lab state.
 
 `WORKPLACE-68` provisions separate Debian desktop VMs with two group
 assignments and verifies the ARM views, replay, and foreign read

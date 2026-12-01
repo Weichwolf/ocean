@@ -3,6 +3,7 @@
   "directoryReadyMilliseconds": 180000,
   "debianJoinMilliseconds": 180000,
   "serverCoreVMReadyMilliseconds": 900000,
+  "serverCoreProbeReadyMilliseconds": 480000,
   "serverCoreJoinMilliseconds": 240000,
   "desktopVMReadyMilliseconds": 480000,
   "desktopJoinMilliseconds": 180000,

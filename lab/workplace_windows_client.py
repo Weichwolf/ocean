@@ -23,7 +23,7 @@ def exchange(config):
         source, response = root / "request.json", root / "response.json"
         source.write_text(json.dumps(request))
         source.chmod(0o600)
-        staging = request["requestId"] + ".json"
+        staging = request["requestId"] + ".staged"
 
         def smb(command):
             args = ["smbclient", f"//{address}/OceanWorkplaceProbe", "-A", str(authentication),
@@ -31,8 +31,9 @@ def exchange(config):
             return subprocess.run(args, capture_output=True, timeout=6).returncode == 0
 
         if not smb(f"put {source} {staging}; rename {staging} request.json"):
+            smb(f"del {staging}")
             raise RuntimeError("the private Server Core SMB exchange could not accept the request")
-        deadline = time.monotonic() + 14
+        deadline = time.monotonic() + config["responseSeconds"]
         while time.monotonic() < deadline:
             if smb(f"get response.json {response}"):
                 observed = json.loads(response.read_text())

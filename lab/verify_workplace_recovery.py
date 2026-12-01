@@ -22,7 +22,7 @@ from verify_enrollment import agent_command, wait_ready
 from verify_onboarding import prepare_operator_client
 from verify_storage_mounts import clear_partition, partition, send_fence
 from verify_workplace_debian import GUEST, GUEST_PROGRAM
-from verify_workplace_desktop_placement import private_ssh
+from verify_workplace_desktop_placement import pin_desktop_key, private_ssh, vm_records
 from verify_workplace_desktop_smb import login
 from verify_workplace_live_access import web_check
 from verify_workplace_tenants import POLICY, operator_arguments
@@ -144,14 +144,6 @@ def file_fault(state, member, read, limit):
     return {"host": host, "newSambaProcess": True, "sameCheckpoint": True, "recoveryMilliseconds": elapsed, "limitMilliseconds": limit}
 
 
-def vm_records(state, scope):
-    base = f"/ocean/v1/regions/farm-1/tenants/{scope['tenantId']}/arm/{scope['subscriptionId']}/virtual-machines/"
-    command = etcdctl(f"get {base} --prefix --write-out=json", NODES.values())
-    response = json.loads(ssh(state, OPERATOR, command))
-    rows = [json.loads(base64.b64decode(item["value"])) for item in response.get("kvs", [])]
-    return {row["machineId"]: row for row in rows}
-
-
 def live_count(state, node):
     key = "/ocean/v1/regions/farm-1/hosts/live/" + node
     snapshot = ssh(state, OPERATOR, etcdctl(f"get {key} --count-only --write-out=json", NODES.values()))
@@ -173,10 +165,8 @@ def vm_fault(state, scope, desktops, member, employees, limits, inspect):
         require(record.get("prepared") and not record.get("fenced"), "a selected VM lacks its active encrypted disk grant")
     marker = secrets.token_bytes(4096)
     digest = hashlib.sha256(marker).hexdigest()
-    leaf = (state / "desktop-image/known_hosts").read_text().split()[1:3]
     with tempfile.TemporaryDirectory(prefix="ocean-workplace-recovery-") as directory:
-        known_hosts = Path(directory) / "known_hosts"
-        known_hosts.write_text("workplace-image " + " ".join(leaf) + "\n")
+        known_hosts = pin_desktop_key(state, Path(directory) / "known_hosts")
         client = private_ssh(state, vm["address"], known_hosts)
 
         def boot_id():

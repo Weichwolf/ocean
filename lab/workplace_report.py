@@ -67,7 +67,8 @@ def report(state, capture_versions=False):
             if case == "64":
                 metric(case, "tenant onboarding", data, "tenantProvisionMilliseconds", "limitMilliseconds")
             elif case == "67":
-                metric(case, "Server Core VM available", data, "readyMilliseconds", "readyLimitMilliseconds")
+                metric(case, "Server Core VM created", data, "creationMilliseconds", "creationLimitMilliseconds")
+                metric(case, "Server Core probe available", data, "probeReadyMilliseconds", "probeReadyLimitMilliseconds")
                 metric(case, "Windows machine join and reboot", data, "joinMilliseconds", "joinLimitMilliseconds")
             else:
                 metric(case, name, data, "elapsedMilliseconds", "limitMilliseconds")
@@ -79,7 +80,7 @@ def report(state, capture_versions=False):
     desktops = evidence_file("desktop-placement")
     if desktops:
         for vm in desktops["desktops"]:
-            metric("68", vm["role"]+" desktop available", vm, "readyMilliseconds", "readyLimitMilliseconds")
+            metric("68", vm["role"]+" desktop created", vm, "creationMilliseconds", "creationLimitMilliseconds")
             metric("68", vm["role"]+" desktop joined", vm, "joinMilliseconds", "joinLimitMilliseconds")
     web = evidence_file("web-sso")
     if web:

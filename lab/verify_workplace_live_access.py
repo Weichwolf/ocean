@@ -15,7 +15,7 @@ from uuid import uuid4
 from region import OPERATOR, ROOT, eventually, run, ssh, upload
 from verify_onboarding import prepare_operator_client
 from verify_workplace_debian import GUEST, GUEST_PROGRAM
-from verify_workplace_desktop_placement import private_ssh
+from verify_workplace_desktop_placement import pin_desktop_key, private_ssh
 from verify_workplace_tenants import POLICY, operator_arguments
 
 
@@ -142,10 +142,8 @@ def verify(state):
 
     try:
         mutation("open", {})
-        pin = (state / "desktop-image/known_hosts").read_text().split()[1:3]
         with tempfile.TemporaryDirectory(prefix="ocean-workplace-live-") as name:
-            known_hosts = Path(name) / "known_hosts"
-            known_hosts.write_text("workplace-image " + " ".join(pin) + "\n")
+            known_hosts = pin_desktop_key(state, Path(name) / "known_hosts")
             client = private_ssh(state, desktop["address"], known_hosts)
             outcome = []
             for mode, restore in (("remove", "restore"), ("disable", "enable")):
