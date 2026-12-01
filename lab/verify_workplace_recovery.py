@@ -155,23 +155,22 @@ def vm_records(state, scope):
 def live_count(state, node):
     key = "/ocean/v1/regions/farm-1/hosts/live/" + node
     snapshot = ssh(state, OPERATOR, etcdctl(f"get {key} --count-only --write-out=json", NODES.values()))
-    return json.loads(snapshot)["count"]
+    return json.loads(snapshot).get("count", 0)
 
 
 def vm_fault(state, scope, desktops, member, employees, limits, inspect):
     records = vm_records(state, scope)
-    identity = lambda vm: vm["vmUUID"].replace("-", "")
     writer, = [host for peer, (host, _) in controllers(state, scope).items()
                if any(item["writer"] and item["dnsName"] == peer for item in scope["controllers"])]
-    candidates = [vm for vm in desktops if records[identity(vm)]["reservation"]["hostId"] not in (member["host"], writer)]
+    candidates = [vm for vm in desktops if records[vm["vmUUID"]]["reservation"]["hostId"] not in (member["host"], writer)]
     require(candidates, "no desktop can lose its compute host independently from the writer and file service")
     vm = candidates[0]
-    machine = identity(vm)
+    machine = vm["vmUUID"]
     lost = records[machine]["reservation"]["hostId"]
     survivor, = [peer for peer in WORKERS if peer != lost]
     affected = [record for record in records.values() if record["reservation"]["hostId"] == lost]
     for record in affected:
-        require(record["prepared"] and not record["fenced"], "a selected VM lacks its active encrypted disk grant")
+        require(record.get("prepared") and not record.get("fenced"), "a selected VM lacks its active encrypted disk grant")
     marker = secrets.token_bytes(4096)
     digest = hashlib.sha256(marker).hexdigest()
     leaf = (state / "desktop-image/known_hosts").read_text().split()[1:3]
@@ -211,7 +210,7 @@ def vm_fault(state, scope, desktops, member, employees, limits, inspect):
                 require(all(current[row["machineId"]]["reservation"]["hostId"] == survivor and
                             current[row["machineId"]]["reservation"]["pool"] == row["reservation"]["pool"] and
                             current[row["machineId"]]["disk"]["id"] == row["disk"]["id"] and
-                            current[row["machineId"]]["observed"] == "Running" for row in affected),
+                            current[row["machineId"]].get("observed") == "Running" for row in affected),
                         "the replacement VM placement has not recovered on the permitted peer")
                 require(boot_id() != boot_before, "the replacement desktop did not start a fresh boot")
                 current_digest = run([*client, f"sudo sha256sum {CHECKPOINT}"], timeout=8).decode().split()[0]

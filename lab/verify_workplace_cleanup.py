@@ -26,7 +26,7 @@ def verify(state):
     args = operator_arguments(state, program)
     data = json.dumps({"guests": guests, "shares": shares, "limit": limit}).encode()
     result = json.loads(ssh(state, OPERATOR, shlex.join(args), data, timeout=limit/1000+95))
-    disks = {"vm-"+guest["vmUUID"].replace("-", "") for guest in guests}
+    disks = {"vm-"+guest["vmUUID"] for guest in guests}
 
     def released():
         for worker in WORKERS:

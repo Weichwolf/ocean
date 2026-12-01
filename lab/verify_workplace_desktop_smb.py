@@ -50,7 +50,7 @@ def native_guests(state, scope, desktops, signing):
         name = vm["name"]
         material = leaf(local, name, authority, "clientAuth")
         certificate = material[f"pki/{name}.pem"]
-        machine = vm["vmUUID"].replace("-", "")
+        machine = vm["vmUUID"]
         fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(certificate.decode())).hexdigest()
         bindings.append({"tenantId": scope["tenantId"], "subscriptionId": scope["subscriptionId"],
                          "machineId": machine, "desktopId": vm["desktop"], "certificateSha256": fingerprint})
