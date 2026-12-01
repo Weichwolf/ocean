@@ -632,7 +632,8 @@ desktop and kernel SMB file descriptor. It changes the established
 group membership through the existing admin CLI cache, measures the
 first denial of a code to that cookie, the native RDP closure, and
 both the retained SMB descriptor and cached-ticket denial. It restores
-the first change before repeating with account disable. Timers start at
+the first change and verifies the live web and file grants before
+repeating with account disable. Timers start at
 the CLI write and include its dispatch. The budgets are 20 seconds for
 new web codes, 35 seconds for session closure, and 25 seconds for the
 SMB observations. An explicit Graph throttling response can retry the

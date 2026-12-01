@@ -22,7 +22,8 @@ from verify_workplace_tenants import POLICY, operator_arguments
 @contextmanager
 def client_process(state, command, password):
     launch = [ROOT / "bin/ocean-lab", "ssh", "-state", state, GUEST, "--", command]
-    with tempfile.TemporaryFile() as log, subprocess.Popen(launch, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.DEVNULL) as process:
+    with tempfile.TemporaryFile() as log, subprocess.Popen(
+            launch, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT) as process:
         try:
             process.stdin.write((password + "\n").encode())
             process.stdin.close()
@@ -74,18 +75,27 @@ def exercise(state, scope, vm, member, account, password, mutation, mode, limits
     smb = shlex.join(["bash", f"{GUEST_PROGRAM}/workplace-live-smb.sh", member["privateIPv4"], "finance-personal", nonce, scope["domain"],
                       member["server"], replica["privateIPv4"] if mode == "remove" else writer["privateIPv4"], "finance"])
 
-    def ensure_ready(rdp_client, smb_client):
-        if rdp_client.poll() is not None or smb_client.poll() is not None:
-            raise RuntimeError("a workload ended before the live policy change")
+    def ensure_ready(workloads):
+        for name, (process, log) in workloads.items():
+            if process.poll() is not None:
+                log.seek(0)
+                messages = log.read().decode(errors="replace").splitlines()
+                detail = [line for line in messages if any(marker in line for marker in
+                          ("NT_STATUS_", "kinit:", "kvno:", "mount error", "mount.cifs:", "ERRCONNECT", "Permission denied",
+                           "FileExistsError", "Connection timed out", "keyctl:"))]
+                raise RuntimeError(f"{name} ended before the {mode} policy change (exit {process.returncode}): "
+                                   + " ".join(detail[-3:]))
         if not desktop_open():
             raise RuntimeError("the remote desktop has not opened")
         ssh(state, GUEST, "test -f " + shlex.quote(marker+"/ready"), timeout=7)
         if not web_check(state, scope["tenantId"])["allowed"]:
             raise RuntimeError("the existing browser session could not obtain its authorized Finance code")
 
-    with client_process(state, rdp, password) as (rdp_client, _), client_process(state, smb, password) as (smb_client, smb_log):
+    with client_process(state, rdp, password) as desktop_session, client_process(state, smb, password) as share_session:
+        rdp_client = desktop_session[0]
+        smb_client, smb_log = share_session
         try:
-            eventually(lambda: ensure_ready(rdp_client, smb_client), 35)
+            eventually(lambda: ensure_ready({"RDP": desktop_session, "SMB": share_session}), 35)
             ssh(state, GUEST, "touch " + shlex.quote(marker+"/check"))
             applied = mutation(mode, account)
             if not applied["changed"] or applied["confirmedNs"] <= applied["startedNs"]:
@@ -130,7 +140,8 @@ def verify(state):
     desktop = next(vm for vm in desktops if vm["role"] == "finance")
     fixture = (state / "workplace-fixture").read_text().strip()
     password = json.loads(ssh(state, OPERATOR, shlex.join(["cat", fixture])))["employees"]["finance"]["password"]
-    limits = json.loads(POLICY.read_text())["liveAccessMilliseconds"]
+    profile = json.loads(POLICY.read_text())
+    limits = profile["liveAccessMilliseconds"]
     cache = "/tmp/ocean-workplace-policy-" + uuid4().hex
     program = "workplace_policy_cli.py"
     prepare_operator_client(state, ("arm_cli.py", "workplace_cli.py", program, "testdata/arm-contract.tsv"))
@@ -140,6 +151,16 @@ def verify(state):
     def mutation(action, target):
         return json.loads(ssh(state, OPERATOR, shlex.join(operator + [action]), json.dumps(target).encode(), timeout=115))
 
+    def restored():
+        writer = next(peer for peer in scope["controllers"] if peer["writer"])
+        checkpoint = next(item for item in files["observations"] if item["role"] == account["role"])
+        inputs = {"member": files["member"], "controller": writer["privateIPv4"], "domain": scope["domain"],
+                  "account": account | {"password": password}, "checkpoint": checkpoint}
+        arguments = ["python3", "-B", f"{GUEST_PROGRAM}/workplace_smb_client.py"]
+        proof = json.loads(ssh(state, GUEST, shlex.join(arguments), json.dumps(inputs).encode(), timeout=20))
+        if not proof["sameCheckpoint"] or not web_check(state, scope["tenantId"])["allowed"]:
+            raise RuntimeError("the restored membership has not reached the live file and web paths")
+
     try:
         mutation("open", {})
         with tempfile.TemporaryDirectory(prefix="ocean-workplace-live-") as name:
@@ -148,7 +169,7 @@ def verify(state):
             outcome = []
             for mode, restore in (("remove", "restore"), ("disable", "enable")):
                 try:
-                    outcome.append(exercise(state, scope, desktop, files["member"], account, password, mutation, mode, limits, client))
+                    result = exercise(state, scope, desktop, files["member"], account, password, mutation, mode, limits, client)
                 except Exception as failure:
                     try:
                         mutation(restore, account)
@@ -156,6 +177,10 @@ def verify(state):
                         failure.add_note(f"restoring the workforce policy also failed: {cleanup}")
                     raise
                 mutation(restore, account)
+                if mode == "remove":
+                    eventually(restored, profile["smbGrantProbeMilliseconds"]/1000)
+                outcome.append(result)
+                print(f"{mode} {json.dumps(result)}", flush=True)
     finally:
         ssh(state, OPERATOR, shlex.join(["rm", "-rf", "--", cache]))
     (evidence / "workplace-live-access.json").write_text(json.dumps({"observations": outcome}, indent=2) + "\n")

@@ -66,6 +66,8 @@ try:
             raise SystemExit(75)
         time.sleep(0.15)
     while True:
+        if (control / "abort").is_file():
+            raise SystemExit(75)
         try:
             written = os.pwrite(handle.fileno(), marker, 0)
             os.fsync(handle.fileno())
