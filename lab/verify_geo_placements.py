@@ -60,7 +60,7 @@ def prepare(state, grant):
     prepare_target(state, TARGET, {GRANT: grant})
 
 
-def prepare_target(state, number, grants):
+def prepare_target(state, number, grants, *, workers=()):
     farm = Farm(number)
     sealing_key = state / farm.enrollment_dir / "geo-workload-secrets.key"
     if not sealing_key.exists():
@@ -68,16 +68,21 @@ def prepare_target(state, number, grants):
             file.write(secrets.token_bytes(32))
     publish(state, workloads={"defaultPlacement": {"pools": ["lab-default"], "quota": {"cpuMillis": 500, "memoryMiB": 256}}},
             workload_key=sealing_key, farm=farm)
-    worker = node(number, 4)
     config = {**NETWORK, "protectedPrefixes": [prefix for prefix in NETWORK["protectedPrefixes"] if prefix != "10.232.0.0/16"]}
-    upload(state, worker, {"workload-network.json": json.dumps(config).encode()}, "/etc/ocean-agent")
-    ssh(state, worker, f"sudo systemctl enable --now {SERVICE}")
-    wait_ready(state, worker)
+    for worker in workers or (node(number, 4),):
+        upload(state, worker, {"workload-network.json": json.dumps(config).encode()}, "/etc/ocean-agent")
+        ssh(state, worker, f"sudo systemctl enable --now {SERVICE}")
+        wait_ready(state, worker)
     federation = (ROOT / "bin/ocean-federation").read_bytes()
+    configurations = {path: json.loads(ssh(state, gateway(number, path), f"cat {DEST}/federation.json")) for path in PATHS}
+    catalogue = dict(grants)
+    for configuration in configurations.values():
+        for name, entry in configuration.get("placementGrants", {}).items():
+            require(catalogue.setdefault(name, entry) == entry, "the test cannot replace an existing placement grant")
     for path in PATHS:
         target = gateway(number, path)
-        configuration = json.loads(ssh(state, target, f"cat {DEST}/federation.json"))
-        configuration["placementGrants"] = grants
+        configuration = configurations[path]
+        configuration["placementGrants"] = catalogue
         upload(state, target, {"bin/ocean-federation.next": federation, "federation.json": json.dumps(configuration).encode()}, DEST)
         ssh(state, target, f"sudo mv {DEST}/bin/ocean-federation.next {DEST}/bin/ocean-federation && sudo systemctl restart ocean-mesh-federation")
 

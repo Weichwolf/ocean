@@ -192,6 +192,29 @@ that both workloads still serve. Recovery must remove the ARM resource
 and release quota in both targets. CPU-driven scaling, public ingress
 and physical qualification retain their separate acceptance gates.
 
+### Geo autoscaling
+
+Run `PROFILE-06` on the paired `geo-4x4` KVM topology with the home ARM and
+identity service prepared as for `FED-07`. Supply the Debian agent package.
+The probe enrolls three workers in each target farm and prepares a separate
+telemetry quorum there. Run the probe in a disposable lab.
+
+```sh
+OCEAN_E2E_PROFILE=geo-autoscale OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  OCEAN_E2E_PACKAGE="$OCEAN_AGENT_DEB" \
+  go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+The probe configures two ready replicas and four standby slots using stock
+`az rest`. Customer guests send HTTP requests to the baseline replicas to
+drive CPU load. The API must show four ready replicas and two untouched
+reserve slots at peak. The probe removes demand, stops one target's telemetry
+quorum and checks that placement holds until metrics return. It then drops
+both home-to-target authority paths under load, repeats the same ARM PUT
+and verifies that no placement changes while partitioned. It measures scale
+out and scale in, checks allocation identity and quota throughout, and
+records the observations in `evidence/geo-autoscale.json`.
+
 ### Other profile probes
 
 Set `OCEAN_E2E_IPSEC_LAB_STATE` to the prepared guest state from the

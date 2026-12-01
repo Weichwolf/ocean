@@ -292,10 +292,13 @@ locally approved template, subnet and replica limit. Both gateways use
 the same regional quota transaction. The workload controller holds one
 regional reservation across standby and activation and defers changes
 while the home authority is unreachable. The home ARM scheduler
-coordinates fixed active and standby slots through durable intents on
+coordinates active and standby slots through durable intents on
 both mesh gateways. It requires fresh target observations before moving
-past reservations or finishing retirement. The geo scaling profile also
-requires demand-driven placement changes. Stateful takeover requires an
+past reservations or finishing retirement. Geo autoscaling uses recent
+cgroup CPU observations from every active allocation and changes one
+slot at a time. The home farm preserves per-target minimums, quota and
+reserved failover capacity. Missing metrics suspend scaling and loss of
+target authority suspends placement changes. Stateful takeover requires an
 acceptable recovery point and confirmed fencing before ownership moves.
 
 The KVM lab runs four separate three-voter regional quorums and adds a

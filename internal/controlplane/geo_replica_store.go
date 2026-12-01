@@ -26,6 +26,8 @@ type geoReplicaSet struct {
 	Sent      bool                           `json:"sent"`
 	Deleting  bool                           `json:"deleting"`
 	Created   time.Time                      `json:"created"`
+	Desired   []int                          `json:"desired,omitempty"`
+	LastScale time.Time                      `json:"lastScale,omitzero"`
 	Operation arm.Operation                  `json:"operation"`
 }
 
@@ -54,10 +56,28 @@ func geoSlots(set geoReplicaSet) []federation.OutboundPlacement {
 			digest := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d", set.ID, target.Farm, index)))
 			slots = append(slots, federation.OutboundPlacement{ID: fmt.Sprintf("%x", digest[:16]), Target: target.Farm,
 				Intent: federation.PlacementIntent{Tenant: set.Scope.TenantID, Subscription: set.Scope.SubscriptionID,
-					Grant: target.Grant, Generation: 1, Mode: federation.Standby}})
+					Grant: target.Grant, Generation: 1, Mode: federation.Standby, CPUWindow: set.cpuWindow()}})
 		}
 	}
 	return slots
+}
+
+func (set geoReplicaSet) cpuWindow() int {
+	if set.Spec.Properties.CPU != nil {
+		return set.Spec.Properties.CPU.WindowSeconds
+	}
+	return 0
+}
+
+func (set geoReplicaSet) desiredByTarget() []int {
+	if len(set.Desired) != 0 {
+		return slices.Clone(set.Desired)
+	}
+	desired := make([]int, len(set.Spec.Properties.Targets))
+	for index, target := range set.Spec.Properties.Targets {
+		desired[index] = target.Replicas
+	}
+	return desired
 }
 
 func (r *Region) decodeGeoReplicaSet(key string, data []byte) (geoReplicaSet, error) {
@@ -72,11 +92,22 @@ func (r *Region) decodeGeoReplicaSet(key string, data []byte) (geoReplicaSet, er
 	}
 	for index, slot := range set.Slots {
 		expected := wanted[index]
-		expected.Intent.Mode, expected.Intent.Generation = slot.Intent.Mode, slot.Intent.Generation
+		expected.Intent.Mode, expected.Intent.Generation, expected.Intent.CPUWindow = slot.Intent.Mode, slot.Intent.Generation, slot.Intent.CPUWindow
 		if slot != expected || slot.Intent.Generation < 1 ||
+			!federation.ValidPlacementCPUWindow(slot.Intent.CPUWindow) ||
 			!slices.Contains([]string{federation.Active, federation.Standby, federation.Retire}, slot.Intent.Mode) ||
 			slot.Intent.Mode == federation.Retire && !set.Deleting {
 			return set, errors.New("invalid geo replica set slot")
+		}
+	}
+	if len(set.Desired) != 0 {
+		if set.Spec.Properties.CPU == nil || len(set.Desired) != len(set.Spec.Properties.Targets) {
+			return set, errors.New("invalid geo desired distribution")
+		}
+		for index, target := range set.Spec.Properties.Targets {
+			if set.Desired[index] < target.Replicas || set.Desired[index] > target.ScaleLimit() {
+				return set, errors.New("geo autoscaling exceeded the admitted placement bounds")
+			}
 		}
 	}
 	return set, nil
@@ -86,8 +117,28 @@ func geoProjection(set geoReplicaSet, state string, members []geoReplicaMember, 
 	if members == nil {
 		members = []geoReplicaMember{}
 	}
-	body, _ := json.Marshal(map[string]any{"provisioningState": state, "availabilityTier": "GeoRedundant", "scalingMode": "Fixed",
-		"targets": set.Spec.Properties.Targets, "members": members})
+	mode, desired, ready, standby := "Fixed", 0, 0, 0
+	for _, count := range set.desiredByTarget() {
+		desired += count
+	}
+	for _, member := range members {
+		if member.State == federation.PlacementReady {
+			ready++
+		} else if member.State == federation.PlacementReserved {
+			standby++
+		}
+	}
+	properties := map[string]any{"provisioningState": state, "availabilityTier": "GeoRedundant", "targets": set.Spec.Properties.Targets,
+		"members": members, "desiredReplicas": desired, "readyReplicas": ready, "reservedStandbys": standby}
+	if set.Spec.Properties.CPU != nil {
+		mode = "Geo"
+		properties["cpu"] = set.Spec.Properties.CPU
+		if !set.LastScale.IsZero() {
+			properties["lastScale"] = set.LastScale
+		}
+	}
+	properties["scalingMode"] = mode
+	body, _ := json.Marshal(properties)
 	return arm.InventoryResource{Address: set.Address, APIVersion: workload.GeoReplicaSetAPIVersion, Location: set.Spec.Location,
 		ProvisioningState: state, Properties: body, CreatedAt: set.Created, ChangedAt: now}
 }
@@ -183,6 +234,7 @@ func (r *Region) PutGeoReplicaSet(ctx context.Context, scope arm.SubscriptionSco
 				return empty, nil, arm.ErrReplicaSetChanged
 			}
 			revision, set.Spec = rows[0].ModRevision, spec
+			set.Desired, set.LastScale = nil, time.Time{}
 		} else {
 			if len(views) != 0 {
 				return empty, nil, arm.ErrReplicaSetChanged

@@ -4,6 +4,11 @@ FED-07	geo-group-delete	2.93.0	none	2024-11-01	rest --method delete --url {group
 FED-07	geo-set-put	2.93.0	none	2026-11-01	rest --method put --url {resource}?api-version=2026-11-01 --body {body} -o none
 FED-07	geo-set-get	2.93.0	none	2026-11-01	rest --method get --url {resource}?api-version=2026-11-01 -o json
 FED-07	geo-set-delete	2.93.0	none	2026-11-01	rest --method delete --url {resource}?api-version=2026-11-01 -o none
+PROFILE-06	geo-group-put	2.93.0	none	2024-11-01	rest --method put --url {group}?api-version=2024-11-01 --body {body} -o none
+PROFILE-06	geo-group-delete	2.93.0	none	2024-11-01	rest --method delete --url {group}?api-version=2024-11-01 -o none
+PROFILE-06	geo-set-put	2.93.0	none	2026-11-01	rest --method put --url {resource}?api-version=2026-11-01 --body {body} -o none
+PROFILE-06	geo-set-get	2.93.0	none	2026-11-01	rest --method get --url {resource}?api-version=2026-11-01 -o json
+PROFILE-06	geo-set-delete	2.93.0	none	2026-11-01	rest --method delete --url {resource}?api-version=2026-11-01 -o none
 PROFILE-01	virtual-gateway-create	2.93.0	none	2025-01-01	network vnet-gateway create --resource-group {group} --name {virtual_gateway} --location {location} --vnet {vnet} --public-ip-addresses {public_ip} --gateway-type Vpn --vpn-type RouteBased --sku VpnGw1 -o json
 PROFILE-01	local-gateway-create	2.93.0	none	2021-08-01	network local-gateway create --resource-group {group} --name {local_gateway} --location {location} --gateway-ip-address {peer_ip} --local-address-prefixes {peer_prefix} -o json
 PROFILE-01	connection-create	2.93.0	none	2024-11-01	network vpn-connection create --resource-group {group} --name {connection} --location {location} --vnet-gateway1 {virtual_gateway} --local-gateway2 {local_gateway} --shared-key {shared_key} -o json

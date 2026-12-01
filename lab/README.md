@@ -286,10 +286,12 @@ grant maps one approved home farm, tenant and subscription to a local
 tenant, subscription, resource group and delegated container subnet.
 Its `prefix` must be covered by a target export. Set `limit` to the
 number of slots the home subscription may reserve on this target. The
-`container` template specifies a digest-pinned image, its single port
-and its CPU and memory requests. Install the local workload scheduler
-and qualify the delegated subnet before enabling a grant. The catalogue
-is bound to the target quorum and compared at startup.
+`container` template specifies a digest-pinned image, its single port,
+its CPU and memory requests, and an optional command chosen by the target
+operator. Install the local workload scheduler and qualify the delegated
+subnet before enabling a grant. The catalogue is bound to the target
+quorum. An updated configuration may add grants and must retain every
+installed entry unchanged.
 
 The home authority uses the peer mTLS endpoint
 `/ocean/federation/v1/placements/<home-farm>/<32-hex-allocation-id>`.
@@ -336,6 +338,36 @@ allocation IDs and generations. Fresh target observations are required
 before changing placements. Deletion waits for confirmed retirement in
 every target. The public provider and the local test matrix exercise the
 fixed profile. [Home-farm ARM protocol](../tests/e2e/protocol.md#geo-replica-sets-through-arm)
+
+### Geo autoscaling
+
+Add `properties.cpu` to enable CPU-driven scaling on the same ARM resource.
+Set `failoverReserve` on every target in this mode. The target's `replicas`
+count is its minimum and the peak live count is `replicas + standby -
+failoverReserve`. At least one standby must remain reserved per target.
+The policy requires at least one additional slot available for scaling.
+
+```json
+{
+  "location": "farm-1",
+  "properties": {
+    "targets": [
+      {"farm": "farm-3", "grant": "geo-auto", "replicas": 1, "standby": 2, "failoverReserve": 1},
+      {"farm": "farm-4", "grant": "geo-auto", "replicas": 1, "standby": 2, "failoverReserve": 1}
+    ],
+    "cpu": {"scaleOutAbove": 40, "scaleInBelow": 15, "windowSeconds": 10, "cooldownSeconds": 12}
+  }
+}
+```
+
+Install the telemetry store in each target farm and enable runtime samples
+on the enrolled workers. A target summarizes CPU as a percentage of the
+reserved CPU for its own active allocation. The home controller requires
+fresh samples from every active allocation and fresh authoritative placement
+observations before changing a slot. It applies the thresholds to the mean
+of those replica percentages and observes the cooldown between changes.
+The ARM response reports `scalingMode`, `desiredReplicas`, `readyReplicas`
+and `reservedStandbys`. [Geo autoscaling protocol](../tests/e2e/protocol.md#geo-autoscaling)
 
 ## Regional management stack
 

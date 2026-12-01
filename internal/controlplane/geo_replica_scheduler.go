@@ -11,6 +11,7 @@ import (
 
 	"github.com/Weichwolf/ocean/internal/arm"
 	"github.com/Weichwolf/ocean/internal/federation"
+	"github.com/Weichwolf/ocean/internal/workload"
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
@@ -78,6 +79,7 @@ func (r *Region) geoPeerGuards(ctx context.Context, set geoReplicaSet) ([]client
 
 type geoObservations struct {
 	members  []geoReplicaMember
+	cpu      []*federation.PlacementCPU
 	guards   []clientv3.Cmp
 	allFresh bool
 	complete bool
@@ -128,6 +130,7 @@ func (r *Region) observeGeoPlacements(ctx context.Context, set geoReplicaSet) (g
 		wanted := map[string]string{federation.Active: federation.PlacementReady, federation.Standby: federation.PlacementReserved, federation.Retire: federation.PlacementRetired}
 		result.complete = result.complete && member.State == wanted[slot.Intent.Mode]
 		result.members = append(result.members, member)
+		result.cpu = append(result.cpu, latest.View.CPU)
 	}
 	return result, nil
 }
@@ -188,6 +191,9 @@ func (r *Region) reconcileGeoReplicaSet(ctx context.Context, key string, data []
 		}
 		return r.publishGeoReplicaStatus(ctx, key, guards, set, state, seen.members, false)
 	}
+	if updated := updateGeoMetricWindows(&set); len(updated) != 0 {
+		return r.writeGeoPlacements(ctx, key, guards, set, updated)
+	}
 	// Promote before demoting. A new desired distribution cannot stop any
 	// existing replica until every earlier activation has been observed.
 	for _, mode := range []string{federation.Active, federation.Standby} {
@@ -195,18 +201,38 @@ func (r *Region) reconcileGeoReplicaSet(ctx context.Context, key string, data []
 			return r.writeGeoPlacements(ctx, key, guards, set, updated)
 		}
 	}
+	if set.Spec.Properties.CPU != nil && set.Operation.Status == arm.OperationSucceeded {
+		scaled, err := r.autoscaleGeoReplicaSet(ctx, key, guards, set, seen.cpu)
+		if err != nil || scaled {
+			return err
+		}
+	}
 	return r.publishGeoReplicaStatus(ctx, key, guards, set, arm.OperationSucceeded, seen.members, true)
+}
+
+func updateGeoMetricWindows(set *geoReplicaSet) []federation.OutboundPlacement {
+	var updates []federation.OutboundPlacement
+	for index := range set.Slots {
+		slot := &set.Slots[index]
+		if window := set.cpuWindow(); slot.Intent.CPUWindow != window {
+			slot.Intent.CPUWindow = window
+			slot.Intent.Generation++
+			updates = append(updates, *slot)
+		}
+	}
+	return updates
 }
 
 func selectGeoPlacements(set *geoReplicaSet, phase string) []federation.OutboundPlacement {
 	var updates []federation.OutboundPlacement
 	index := 0
-	for _, target := range set.Spec.Properties.Targets {
+	desired := set.desiredByTarget()
+	for farm, target := range set.Spec.Properties.Targets {
 		for local := range target.Replicas + target.Standby {
 			slot := &set.Slots[index]
 			index++
 			wanted := federation.Standby
-			if local < target.Replicas {
+			if local < desired[farm] {
 				wanted = federation.Active
 			}
 			if wanted == phase && slot.Intent.Mode != wanted {
@@ -219,13 +245,71 @@ func selectGeoPlacements(set *geoReplicaSet, phase string) []federation.Outbound
 	return updates
 }
 
-func (r *Region) writeGeoPlacements(ctx context.Context, key string, guards []clientv3.Cmp, set geoReplicaSet, placements []federation.OutboundPlacement) error {
-	writes := []clientv3.Op{putJSON(key, set)}
+func (r *Region) writeGeoPlacements(ctx context.Context, key string, guards []clientv3.Cmp, set geoReplicaSet, placements []federation.OutboundPlacement, events ...clientv3.Op) error {
+	writes := append([]clientv3.Op{putJSON(key, set)}, events...)
 	for _, slot := range placements {
 		writes = append(writes, putJSON(slot.Key(r.root), slot))
 	}
 	_, err := r.client.Txn(ctx).If(guards...).Then(writes...).Commit()
 	return err
+}
+
+func (r *Region) autoscaleGeoReplicaSet(ctx context.Context, key string, guards []clientv3.Cmp, set geoReplicaSet,
+	samples []*federation.PlacementCPU) (bool, error) {
+	policy := set.Spec.Properties.CPU
+	now := time.Now().UTC()
+	if now.Sub(set.LastScale) < time.Duration(policy.CooldownSeconds)*time.Second {
+		return false, nil
+	}
+	var load float64
+	var count int
+	for index, slot := range set.Slots {
+		if slot.Intent.Mode != federation.Active {
+			continue
+		}
+		sample := samples[index]
+		if !sample.Fresh(now, policy.WindowSeconds) || sample.First.Before(set.LastScale) {
+			return false, nil
+		}
+		load += sample.Percent
+		count++
+	}
+	if count == 0 {
+		return false, nil
+	}
+	desired := set.desiredByTarget()
+	average := load / float64(count)
+	mode, change := federation.Active, 1
+	if average < policy.ScaleInBelow {
+		mode, change = federation.Standby, -1
+	} else if average <= policy.ScaleOutAbove {
+		return false, nil
+	}
+	target := geoScaleTarget(set.Spec.Properties.Targets, desired, change)
+	if target < 0 {
+		return false, nil
+	}
+	desired[target] += change
+	set.Desired, set.LastScale = desired, now
+	updates := selectGeoPlacements(&set, mode)
+	event := r.auditOp(set.Scope, arm.AuditEvent{Time: now, Actor: "ocean-geo-autoscaler", Action: workload.GeoReplicaSetType + "/scale",
+		Target: set.Address.ID(set.Scope), Outcome: arm.OperationSucceeded})
+	return true, r.writeGeoPlacements(ctx, key, guards, set, updates, event)
+}
+
+func geoScaleTarget(targets []workload.GeoReplicaTarget, desired []int, change int) int {
+	selected, excess := -1, 0
+	for index, target := range targets {
+		count := desired[index]
+		if count+change < target.Replicas || count+change > target.ScaleLimit() {
+			continue
+		}
+		additional := count - target.Replicas
+		if selected < 0 || change > 0 && additional < excess || change < 0 && additional > excess {
+			selected, excess = index, additional
+		}
+	}
+	return selected
 }
 
 func (r *Region) finishGeoReplicaDelete(ctx context.Context, key string, guards []clientv3.Cmp, set geoReplicaSet) error {

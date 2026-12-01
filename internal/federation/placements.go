@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -64,7 +65,7 @@ func validatePlacementGrants(cfg Config) error {
 			!label.MatchString(grant.TargetSubscription) || grant.ResourceGroup == "" || grant.Subnet == "" ||
 			grant.Limit < 1 || grant.Limit > 16 || grant.Prefix != grant.Prefix.Masked() ||
 			len(grant.Container.Ports) != 1 || len(grant.Container.VolumeMounts) != 0 ||
-			len(grant.Container.EnvironmentVariables) != 0 || len(grant.Container.Command) != 0 ||
+			len(grant.Container.EnvironmentVariables) != 0 ||
 			group.Validate("ocean-geo") != nil ||
 			!slices.ContainsFunc(cfg.Policy.Exports, func(export netip.Prefix) bool {
 				return export.Bits() <= grant.Prefix.Bits() && export.Contains(grant.Prefix.Addr())
@@ -81,7 +82,10 @@ type PlacementIntent struct {
 	Subscription string `json:"subscription"`
 	Generation   int64  `json:"generation"`
 	Mode         string `json:"mode"`
+	CPUWindow    int    `json:"cpuWindowSeconds,omitempty"`
 }
+
+func ValidPlacementCPUWindow(seconds int) bool { return seconds == 0 || seconds >= 8 && seconds <= 300 }
 
 func (intent PlacementIntent) Matches(grant PlacementGrant, home string) bool {
 	return home == grant.Home && intent.Tenant == grant.HomeTenant && intent.Subscription == grant.HomeSubscription
@@ -92,6 +96,7 @@ type PlacementView struct {
 	Mode       string         `json:"mode"`
 	State      string         `json:"state"`
 	Endpoint   netip.AddrPort `json:"endpoint,omitzero"`
+	CPU        *PlacementCPU  `json:"cpu,omitempty"`
 }
 
 type PlacementRecord struct {
@@ -100,6 +105,7 @@ type PlacementRecord struct {
 	Intent    PlacementIntent `json:"intent"`
 	State     string          `json:"state"`
 	Endpoint  netip.AddrPort  `json:"endpoint,omitzero"`
+	CPU       *PlacementCPU   `json:"cpu,omitempty"`
 	Counted   bool            `json:"counted"`
 	ChangedAt time.Time       `json:"changedAt"`
 }
@@ -107,12 +113,13 @@ type PlacementRecord struct {
 func (record PlacementRecord) Valid(root, key string) bool {
 	return placementID.MatchString(record.ID) && label.MatchString(record.Home) && label.MatchString(record.Intent.Grant) &&
 		key == PlacementsPrefix(root)+record.Home+"/"+record.ID && record.Intent.Generation > 0 &&
+		ValidPlacementCPUWindow(record.Intent.CPUWindow) &&
 		slices.Contains([]string{Active, Standby, Retire}, record.Intent.Mode) &&
 		(record.Counted || record.Intent.Mode == Retire && record.State == PlacementRetired)
 }
 
 func (record PlacementRecord) view() PlacementView {
-	return PlacementView{Generation: record.Intent.Generation, Mode: record.Intent.Mode, State: record.State, Endpoint: record.Endpoint}
+	return PlacementView{Generation: record.Intent.Generation, Mode: record.Intent.Mode, State: record.State, Endpoint: record.Endpoint, CPU: record.CPU}
 }
 
 func PlacementGrantsKey(region string) string   { return region + "/federation/placement-grants" }
@@ -126,18 +133,40 @@ func (s *Service) bootstrapPlacementGrants(ctx context.Context) error {
 	if s.grants == "" {
 		return nil
 	}
-	key := PlacementGrantsKey(s.region)
-	result, err := s.client.Txn(ctx).If(clientv3.Compare(clientv3.Version(key), "=", 0),
-		clientv3.Compare(clientv3.Value(s.root+"/policy"), "=", s.policy)).Then(clientv3.OpPut(key, s.grants)).
-		Else(clientv3.OpGet(key)).Commit()
-	if err != nil || result.Succeeded {
+	var configured map[string]PlacementGrant
+	if err := json.Unmarshal([]byte(s.grants), &configured); err != nil {
 		return err
 	}
-	rows := result.Responses[0].GetResponseRange().Kvs
-	if len(rows) != 1 || string(rows[0].Value) != s.grants {
-		return errors.New("local federation placement grants differ from the installed grants")
+	key := PlacementGrantsKey(s.region)
+	for range 8 {
+		current, err := s.client.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		var revision int64
+		if len(current.Kvs) == 1 {
+			item := current.Kvs[0]
+			if string(item.Value) == s.grants {
+				return nil
+			}
+			var installed map[string]PlacementGrant
+			if json.Unmarshal(item.Value, &installed) != nil {
+				return errors.New("invalid installed federation placement grants")
+			}
+			for name, grant := range installed {
+				if !reflect.DeepEqual(configured[name], grant) {
+					return errors.New("installed federation placement grants are immutable")
+				}
+			}
+			revision = item.ModRevision
+		}
+		result, err := s.client.Txn(ctx).If(clientv3.Compare(clientv3.ModRevision(key), "=", revision),
+			clientv3.Compare(clientv3.Value(s.root+"/policy"), "=", s.policy)).Then(clientv3.OpPut(key, s.grants)).Commit()
+		if err != nil || result.Succeeded {
+			return err
+		}
 	}
-	return nil
+	return errors.New("federation placement catalogue changed concurrently")
 }
 
 var (
@@ -173,7 +202,7 @@ func (s *Service) putPlacement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	intent, err := config.Decode(http.MaxBytesReader(w, r.Body, 4096), PlacementIntent{})
-	if err != nil || intent.Generation <= 0 || !slices.Contains([]string{Active, Standby, Retire}, intent.Mode) {
+	if err != nil || intent.Generation <= 0 || !ValidPlacementCPUWindow(intent.CPUWindow) || !slices.Contains([]string{Active, Standby, Retire}, intent.Mode) {
 		http.Error(w, "invalid placement intent", http.StatusBadRequest)
 		return
 	}
@@ -277,6 +306,7 @@ func (s *Service) registerPlacement(ctx context.Context, home, id string, intent
 				clientv3.OpPut(PlacementQueuePrefix(s.region)+home+"/"+id, ""))
 		}
 		record.Intent, record.State, record.Endpoint = intent, PlacementPending, netip.AddrPort{}
+		record.CPU = nil
 		record.ChangedAt = time.Now().UTC()
 		if !record.Counted {
 			record.State = PlacementRetired

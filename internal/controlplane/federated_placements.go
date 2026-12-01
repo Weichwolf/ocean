@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -146,6 +147,7 @@ func (r *Region) reconcileFederatedPlacement(ctx context.Context, key string, da
 	}
 	state := federation.PlacementPending
 	var endpoint netip.AddrPort
+	var cpu *federation.PlacementCPU
 	if child.Observed == wanted && child.Desired == wanted && operation.Status == arm.OperationSucceeded {
 		state = federation.PlacementReserved
 		if wanted == workload.Running {
@@ -163,9 +165,45 @@ func (r *Region) reconcileFederatedPlacement(ctx context.Context, key string, da
 		} else {
 			binding.conditions = append(binding.conditions, clientv3.Compare(clientv3.ModRevision(live), "=", liveness[0].ModRevision),
 				clientv3.Compare(clientv3.Version(drain), "=", 0))
+			if state == federation.PlacementReady && record.Intent.CPUWindow != 0 {
+				cpu = r.federatedCPU(ctx, scope, address, record.Intent.CPUWindow, child.Reservation.Resources.CPUMillis)
+			}
 		}
 	}
-	return r.publishFederatedPlacement(ctx, binding, record, state, endpoint, childKey, childRevision)
+	return r.publishFederatedPlacement(ctx, binding, record, state, endpoint, cpu, childKey, childRevision)
+}
+
+func (r *Region) federatedCPU(ctx context.Context, scope arm.SubscriptionScope, address arm.ResourceAddress, window int, limit int64) *federation.PlacementCPU {
+	if r.telemetry == nil || limit <= 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	rows, err := r.TelemetrySamples(ctx, scope, "", address, now.Add(-time.Duration(window)*time.Second), now, 512)
+	if err != nil {
+		return nil
+	}
+	var observation federation.PlacementCPU
+	for _, row := range rows {
+		if row.Usage == nil {
+			continue
+		}
+		if observation.Samples == 0 {
+			observation.First = row.Time
+		} else if row.Time.Sub(observation.Last) > 4*time.Second {
+			return nil
+		}
+		observation.Last = row.Time
+		observation.Samples++
+		observation.Percent += row.Usage.CPUMillis
+	}
+	if observation.Samples < 2 {
+		return nil
+	}
+	observation.Percent = math.Min(100, 100*observation.Percent/float64(observation.Samples)/float64(limit))
+	if now.Sub(observation.Last) > 4*time.Second || !observation.Fresh(now, window) {
+		return nil
+	}
+	return &observation
 }
 
 func (r *Region) admitFederatedPlacement(ctx context.Context, binding replicaAdmission, record federation.PlacementRecord,
@@ -179,7 +217,7 @@ func (r *Region) admitFederatedPlacement(ctx context.Context, binding replicaAdm
 		return err
 	}
 	if subscription == nil || subscription.SubscriptionID != scope.SubscriptionID || !subscription.Valid(scope.TenantID) {
-		return r.publishFederatedPlacement(ctx, binding, record, federation.PlacementBlocked, netip.AddrPort{}, r.containerKey(scope, address), 0)
+		return r.publishFederatedPlacement(ctx, binding, record, federation.PlacementBlocked, netip.AddrPort{}, nil, r.containerKey(scope, address), 0)
 	}
 	vnetKey := r.inventoryPrefix(scope) + parent.Key()
 	vnets, err := r.client.Get(ctx, vnetKey)
@@ -187,7 +225,7 @@ func (r *Region) admitFederatedPlacement(ctx context.Context, binding replicaAdm
 		return err
 	}
 	if len(vnets.Kvs) != 1 {
-		return r.publishFederatedPlacement(ctx, binding, record, federation.PlacementBlocked, netip.AddrPort{}, r.containerKey(scope, address), 0)
+		return r.publishFederatedPlacement(ctx, binding, record, federation.PlacementBlocked, netip.AddrPort{}, nil, r.containerKey(scope, address), 0)
 	}
 	_, subnet, err := decodeSubnet(vnets.Kvs[0].Value, parent.Key(), subnetName)
 	if err != nil {
@@ -195,7 +233,7 @@ func (r *Region) admitFederatedPlacement(ctx context.Context, binding replicaAdm
 	}
 	prefixes, err := subnet.Properties.Prefixes()
 	if err != nil || len(prefixes) != 1 || prefixes[0] != grant.Prefix || !subnet.Properties.HasDelegation(network.ContainerDelegationService) {
-		return r.publishFederatedPlacement(ctx, binding, record, federation.PlacementBlocked, netip.AddrPort{}, r.containerKey(scope, address), 0)
+		return r.publishFederatedPlacement(ctx, binding, record, federation.PlacementBlocked, netip.AddrPort{}, nil, r.containerKey(scope, address), 0)
 	}
 	group := grant.Group(r.name, name)
 	if err := group.Validate(name); err != nil {
@@ -205,7 +243,7 @@ func (r *Region) admitFederatedPlacement(ctx context.Context, binding replicaAdm
 		clientv3.Compare(clientv3.ModRevision(vnetKey), "=", vnets.Kvs[0].ModRevision))
 	if errors.Is(err, arm.ErrContainerQuota) || errors.Is(err, arm.ErrContainerCapacity) || errors.Is(err, arm.ErrGroupMissing) ||
 		errors.Is(err, arm.ErrLinkedResourceMissing) || errors.Is(err, arm.ErrGroupInUse) {
-		return r.publishFederatedPlacement(ctx, binding, record, federation.PlacementBlocked, netip.AddrPort{}, r.containerKey(scope, address), 0)
+		return r.publishFederatedPlacement(ctx, binding, record, federation.PlacementBlocked, netip.AddrPort{}, nil, r.containerKey(scope, address), 0)
 	}
 	return ignoreFederatedWorkloadContention(err)
 }
@@ -218,11 +256,13 @@ func ignoreFederatedWorkloadContention(err error) error {
 }
 
 func (r *Region) publishFederatedPlacement(ctx context.Context, binding replicaAdmission, record federation.PlacementRecord,
-	state string, endpoint netip.AddrPort, childKey string, childRevision int64) error {
-	if record.State == state && record.Endpoint == endpoint {
+	state string, endpoint netip.AddrPort, cpu *federation.PlacementCPU, childKey string, childRevision int64) error {
+	unchangedCPU := record.CPU == nil && cpu == nil || record.CPU != nil && cpu != nil && *record.CPU == *cpu
+	if record.State == state && record.Endpoint == endpoint && unchangedCPU {
 		return nil
 	}
 	record.State, record.Endpoint, record.ChangedAt = state, endpoint, time.Now().UTC()
+	record.CPU = cpu
 	conditions := append(binding.conditions, clientv3.Compare(clientv3.ModRevision(binding.key), "=", binding.revision),
 		clientv3.Compare(clientv3.ModRevision(childKey), "=", childRevision))
 	_, err := r.client.Txn(ctx).If(conditions...).Then(putJSON(binding.key, record)).Commit()
@@ -243,6 +283,7 @@ func (r *Region) finishFederatedRetirement(ctx context.Context, binding replicaA
 		return errors.New("invalid federated allocation quota usage")
 	}
 	record.Counted, record.State, record.Endpoint, record.ChangedAt = false, federation.PlacementRetired, netip.AddrPort{}, time.Now().UTC()
+	record.CPU = nil
 	conditions := append(binding.conditions, clientv3.Compare(clientv3.ModRevision(binding.key), "=", binding.revision),
 		clientv3.Compare(clientv3.ModRevision(usageKey), "=", usage.Kvs[0].ModRevision), clientv3.Compare(clientv3.Version(childKey), "=", 0))
 	queue := federation.PlacementQueuePrefix(r.root) + record.Home + "/" + record.ID

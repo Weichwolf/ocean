@@ -46,7 +46,7 @@ func (p OutboundPlacement) Observations(region string) string {
 func (p OutboundPlacement) valid(region, key string) bool {
 	return p.Key(region) == key && placementID.MatchString(p.ID) && label.MatchString(p.Target) &&
 		label.MatchString(p.Intent.Grant) && label.MatchString(p.Intent.Tenant) && label.MatchString(p.Intent.Subscription) &&
-		p.Intent.Generation > 0 && slices.Contains([]string{Standby, Active, Retire}, p.Intent.Mode)
+		p.Intent.Generation > 0 && ValidPlacementCPUWindow(p.Intent.CPUWindow) && slices.Contains([]string{Standby, Active, Retire}, p.Intent.Mode)
 }
 
 func (s *Service) reconcileOutboundPlacements(ctx context.Context, logger *slog.Logger) {
@@ -130,6 +130,9 @@ func (s *Service) dispatchPlacement(parent context.Context, outbound OutboundPla
 		if err != nil || !validPlacementReply(peer, outbound.Intent, observation.View) {
 			return errors.New("invalid placement reply from peer")
 		}
+		if !observation.View.CPU.Fresh(observation.SeenAt, outbound.Intent.CPUWindow) {
+			observation.View.CPU = nil
+		}
 	}
 	encoded, err := json.Marshal(observation)
 	if err != nil {
@@ -142,7 +145,7 @@ func (s *Service) dispatchPlacement(parent context.Context, outbound OutboundPla
 }
 
 func validPlacementReply(peer Peer, intent PlacementIntent, view PlacementView) bool {
-	if view.Generation != intent.Generation || view.Mode != intent.Mode {
+	if view.Generation != intent.Generation || view.Mode != intent.Mode || view.CPU != nil && (view.State != PlacementReady || intent.CPUWindow == 0) {
 		return false
 	}
 	switch view.State {

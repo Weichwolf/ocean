@@ -4,6 +4,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import secrets
@@ -57,16 +58,19 @@ def configure_source(state):
     upload(state, OPERATOR, {Path(script).name: (ROOT / "tests/e2e" / script).read_bytes() for script in scripts}, CLIENT)
 
 
-def cli(state, name, phase):
-    command = shlex.join(["python3", f"{CLIENT}/geo_replica_cli.py", "--settings", f"{CLIENT}/settings.secret", "--name", name, "--phase", phase])
+def cli(state, name, phase, *, autoscale=False):
+    args = ["python3", f"{CLIENT}/geo_replica_cli.py", "--settings", f"{CLIENT}/settings.secret", "--name", name, "--phase", phase]
+    if autoscale:
+        args.append("--autoscale")
+    command = shlex.join(args)
     capture = f"result=$({command}) || {{ printf '%s\\n' \"$result\" >&2; exit 1; }}; printf '%s\\n' \"$result\""
     return json.loads(ssh(state, OPERATOR, capture, timeout=180))
 
 
-def queue(state):
+def queue(state, grant=GRANT):
     command = etcdctl(f"get {SOURCE_ROOT}/federation/outbound-placements/ --prefix -w json")
     kvs = json.loads(ssh(state, OPERATOR, command)).get("kvs", [])
-    return {placement["id"]: placement for kv in kvs if (placement := json.loads(base64.b64decode(kv["value"])))["intent"]["grant"] == GRANT}
+    return {placement["id"]: placement for kv in kvs if (placement := json.loads(base64.b64decode(kv["value"])))["intent"]["grant"] == grant}
 
 
 def prove_http(state, members):
@@ -77,7 +81,8 @@ def prove_http(state, members):
         require(b"<title>Welcome to Azure Container Instances!</title>" in reply, f"farm {farm} failed its actual workload probe")
 
 
-def withdraw_target(state, name, members, before):
+@contextmanager
+def without_target_authority(state, number=4):
     installed = []
     try:
         for path in PATHS:
@@ -85,7 +90,7 @@ def withdraw_target(state, name, members, before):
             rule = f"""table ip ocean_geo_authority_fault {{
   chain outgoing {{
     type filter hook output priority 0; policy accept;
-    oifname "mesh0" ip daddr {overlay(path, 4)} tcp dport 9443 counter drop
+    oifname "mesh0" ip daddr {overlay(path, number)} tcp dport 9443 counter drop
   }}
 }}
 """
@@ -93,17 +98,22 @@ def withdraw_target(state, name, members, before):
             installed.append(guest)
 
         def withdrawn():
-            paths = json.loads(ssh(state, OPERATOR, etcdctl(f"get {SOURCE_ROOT}/federation/paths/farm-4/ --prefix -w json")))
+            paths = json.loads(ssh(state, OPERATOR, etcdctl(f"get {SOURCE_ROOT}/federation/paths/farm-{number}/ --prefix -w json")))
             require(paths.get("count", 0) == 0, "target authority has not expired on both paths")
 
         eventually(withdrawn, 40)
+        yield
+    finally:
+        for guest in installed:
+            ssh(state, guest, "sudo nft delete table ip ocean_geo_authority_fault")
+
+
+def withdraw_target(state, name, members, before):
+    with without_target_authority(state):
         proof = cli(state, name, "hold")
         require(queue(state) == before, "the home scheduler issued a new intent while one target was unreachable")
         prove_http(state, members)
         return proof["provisioningState"]
-    finally:
-        for guest in installed:
-            ssh(state, guest, "sudo nft delete table ip ocean_geo_authority_fault")
 
 
 def exercise(state, name):
