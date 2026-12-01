@@ -39,7 +39,10 @@ func validContainerTask(task workload.Task) bool {
 	}
 	if task.State == workload.Suspended {
 		return !task.Address.IsValid() && task.Port == 0 && task.Container == nil && task.Function == nil && task.Policy == nil &&
-			!task.Start && !task.Restart && !task.BlockPublicIngress && task.RestartPolicy == ""
+			!task.Start && !task.Recover && !task.Restart && !task.BlockPublicIngress && task.RestartPolicy == ""
+	}
+	if task.Recover && (task.State != workload.Running || task.Start || task.RestartPolicy != "Always") {
+		return false
 	}
 	if task.Function != nil && (task.Function.EmptySlot || task.Function.Package != nil) &&
 		(task.VolumeID == "" || task.Function.Package != nil && (task.Function.EmptySlot || !task.Function.Package.Valid())) {
@@ -276,7 +279,8 @@ func (j *joinClient) applyContainer(ctx context.Context, name string, task workl
 	if task.VolumeID != "" && task.State == workload.Running && !mountReady(task.VolumeID, task.Generation) {
 		return report, nil
 	}
-	if task.Function != nil && task.State == workload.Running && task.Start {
+	start := task.Start || task.Recover && !status.Running
+	if task.Function != nil && task.State == workload.Running && start {
 		if err := prepareFunctionStorage(task); err != nil {
 			report.State = workload.Failed
 			return report, err
@@ -314,7 +318,7 @@ func (j *joinClient) applyContainer(ctx context.Context, name string, task workl
 			}
 		}
 		report.State = workload.Stopped
-	} else if !present && task.Start {
+	} else if !present && start {
 		if err := j.createContainer(ctx, name, task); err != nil {
 			report.State = workload.Failed
 			return report, err
@@ -329,7 +333,7 @@ func (j *joinClient) applyContainer(ctx context.Context, name string, task workl
 			report.State = workload.Failed
 			return report, err
 		}
-	} else if present && !status.Running && task.Start {
+	} else if present && !status.Running && start {
 		if err := podmanAction(ctx, "start", name); err != nil {
 			report.State = workload.Failed
 			return report, err

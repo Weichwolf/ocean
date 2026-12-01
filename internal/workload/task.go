@@ -27,6 +27,7 @@ type Task struct {
 	AssignmentID
 	State              string                `json:"state"`
 	Start              bool                  `json:"start,omitempty"`
+	Recover            bool                  `json:"recover,omitempty"`
 	Restart            bool                  `json:"restart,omitempty"`
 	Address            netip.Addr            `json:"address"`
 	Policy             *network.SubnetPolicy `json:"policy,omitempty"`
