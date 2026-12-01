@@ -454,6 +454,11 @@ after an out-of-band writer fence. The restore phase applies a metadata
 snapshot and encrypted volume checkpoint in the dedicated recovery
 guest with deliberate wrong-key and foreign-tenant checks.
 
+Before injecting an identity fault, allow up to 45 seconds to establish
+the fresh stock CLI user and service principal baseline, including the
+subscription and location reads. The identity fault recovery clocks start
+when their respective fault is injected.
+
 The rolling phase upgrades the Debian agent on each gateway in turn and
 verifies its new boot ID, enrollment health, surviving management,
 workload and fixed-egress paths, and a healthy quorum before continuing.
