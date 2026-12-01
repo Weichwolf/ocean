@@ -39,9 +39,14 @@ writer=$2
 domain=$3
 machine=$4
 host=$5
+authority=$6
 if net ads testjoin -S "$writer" >/dev/null 2>&1; then exit 0; fi
 private=$(mktemp -d /run/ocean-workplace-smb-XXXXXX)
 trap 'rm -r -- "$private"' EXIT
+realm=${identity#*@}
+export KRB5_CONFIG="$private/krb5.conf"
+printf '%s\n' '[libdefaults]' "default_realm = $realm" 'rdns = false' 'dns_lookup_kdc = false' \
+    '[realms]' "$realm = {" "kdc = $authority" '}' > "$KRB5_CONFIG"
 IFS= read -r password
 # Complete the scoped join before the Samba offline membership API tries
 # to authenticate the machine. An unused pre-staged account is disabled.
@@ -52,7 +57,8 @@ export KRB5CCNAME="FILE:$private/join"
 printf '%s\n' "$password" | kinit "$identity"
 unset password
 net offlinejoin provision "domain=$domain" "machine_name=$machine" "dcname=$writer" \
-    reuse "savefile=$private/member.odj" --use-kerberos=required --use-krb5-ccache="$KRB5CCNAME"
+    reuse "savefile=$private/member.odj" --option="password server=$writer" \
+    --use-kerberos=required --use-krb5-ccache="$KRB5CCNAME"
 kdestroy
 unset KRB5CCNAME
 net offlinejoin requestodj "loadfile=$private/member.odj"
@@ -102,7 +108,8 @@ def prepare(state):
         authorization = client_join(state, hostname, handoff, "join")
         request = json.loads(ssh(state, OPERATOR, shlex.join(["cat", handoff])))
         user = authorization["userPrincipalName"].split("@", 1)[0]
-        command = shlex.join(["sudo", "sh", "-c", JOIN, "--", user+"@"+realm, writer["dnsName"], scope["domain"], hostname, name])
+        command = shlex.join(["sudo", "sh", "-c", JOIN, "--", user+"@"+realm, writer["dnsName"],
+                              scope["domain"], hostname, name, writer["privateIPv4"]])
         ssh(state, node, command, (request["password"] + "\n").encode(), timeout=75)
         label.write_text(hostname + "\n")
     except Exception as failure:
