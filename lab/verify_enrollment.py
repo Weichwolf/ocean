@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 from enrollment import approval
-from region import ARM, DEST, NODES, OPERATOR, ROOT, etcdctl, eventually, ssh, upload
+from region import ARM, DEFAULT_FARM, DEST, NODES, OPERATOR, ROOT, etcdctl, eventually, ssh, upload
 
 HOST_STATE = "/var/lib/ocean-agent/host-enrollment"
 CONFIG_DIR = "/etc/ocean-agent"
@@ -33,8 +33,9 @@ def wait_ready(state, node):
     eventually(ready, 30)
 
 
-def region_record(state, path):
-    response = json.loads(ssh(state, OPERATOR, etcdctl(f"get /ocean/v1/regions/farm-1/hosts/{path} --write-out=json")))
+def region_record(state, path, farm=DEFAULT_FARM):
+    command = etcdctl(f"get /ocean/v1/regions/{farm.name}/hosts/{path} --write-out=json", farm.nodes.values())
+    response = json.loads(ssh(state, farm.operator, command))
     rows = response.get("kvs", [])
     if len(rows) != 1:
         raise RuntimeError("expected exactly one host record in the regional store")

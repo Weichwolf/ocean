@@ -37,7 +37,7 @@ func TestRackInventoryAndDNS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
 	defer cancel()
 	regionName := "rack-" + strings.ToLower(rand.Text())
-	primary, peer := openNamedLabRegion(t, regionName), openNamedLabRegion(t, regionName)
+	primary, peer := openLabRegionAt(t, regionName), openLabRegionAt(t, regionName)
 	if err := primary.bootstrap(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestRackInventoryAndDNS(t *testing.T) {
 	promoted := signed
 	promoted.Revision, promoted.Assets = 2, assets[:2]
 	sign(promoted)
-	restarted := openNamedLabRegion(t, regionName)
+	restarted := openLabRegionAt(t, regionName)
 	var err error
 	restarted.rack, err = openRackProvisioning(&cfg)
 	if err != nil {

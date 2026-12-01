@@ -12,6 +12,9 @@ import (
 )
 
 func provisioningSteps(options labOptions) []harness.Step {
+	if options.rackSite {
+		return []harness.Step{rackSiteStep(options.evidence)}
+	}
 	pkg := probe("agent-package", options.small, "OCEAN_E2E_SMALL_STATE", "verify_agent_package.py",
 		[]string{"HOST-01", "LAB-01"}, []string{"agent-package.json"}, "--node", "farm-1-node-03", "--package", options.packageDeb)
 	pkg = requireFile(pkg, options.packageDeb, "OCEAN_E2E_PACKAGE")
@@ -44,9 +47,18 @@ func provisioningSteps(options labOptions) []harness.Step {
 	}
 }
 
+func rackSiteStep(evidence string) harness.Step {
+	path := filepath.Join(evidence, "rack-site.json")
+	step := harness.Step{Name: "rack-site-install-join", Cases: []string{"PROD-03"}, Timeout: 9 * time.Minute,
+		Command:  []string{"go", "test", "-mod=readonly", "-tags=e2e", "-count=1", "-run", "^TestRackSiteInstallAndJoin$", "./internal/controlplane"},
+		Env:      []string{"OCEAN_E2E_RACK_EVIDENCE=" + path},
+		Evidence: []harness.EvidenceSource{{Name: "rack-site.json", Path: path}}}
+	return requireFile(step, os.Getenv("OCEAN_E2E_RACK_SITE"), "OCEAN_E2E_RACK_SITE")
+}
+
 func rackInstallStep(evidence string) harness.Step {
 	step := rackInventoryStep(evidence)
-	step.Name, step.Cases, step.Timeout = "rack-debian-install-join", []string{"RACK-02"}, 7*time.Minute
+	step.Name, step.Cases, step.Timeout = "rack-debian-install-join", []string{"RACK-02", "PROD-03"}, 7*time.Minute
 	step.Command = []string{"go", "test", "-race", "-tags=e2e", "-count=1", "-run", "^TestRackInstallAndJoin$", "./internal/controlplane"}
 	path := filepath.Join(evidence, "rack-debian-install.json")
 	step.Env[1] = "OCEAN_E2E_RACK_EVIDENCE=" + path
@@ -69,7 +81,7 @@ func rackInstallStep(evidence string) harness.Step {
 func rackInventoryStep(evidence string) harness.Step {
 	named, err := exec.LookPath(envOr("OCEAN_E2E_RACK_BIND_BINARY", "named"))
 	path := filepath.Join(evidence, "rack-inventory-dns.json")
-	step := harness.Step{Name: "regional-rack-inventory-dns", Cases: []string{"RACK-01"}, Timeout: 2 * time.Minute,
+	step := harness.Step{Name: "regional-rack-inventory-dns", Cases: []string{"RACK-01", "PROD-03"}, Timeout: 2 * time.Minute,
 		Command:  []string{"go", "test", "-race", "-tags=e2e", "-count=1", "-run", "^TestRackInventoryAndDNS$", "./internal/controlplane"},
 		Env:      []string{"OCEAN_E2E_RACK_BIND_BINARY=" + named, "OCEAN_E2E_RACK_EVIDENCE=" + path},
 		Evidence: []harness.EvidenceSource{{Name: "rack-inventory-dns.json", Path: path}},

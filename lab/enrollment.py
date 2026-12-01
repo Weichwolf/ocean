@@ -11,12 +11,12 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from region import ARM, DEST, GRAPH, IDENTITY, NODES, ROOT, ca, leaf, ssh, upload
+from region import DEFAULT_FARM, DEST, NODES, ROOT, ca, leaf, ssh, upload
 from verify_operations import wait_api
 
 
-def approval(state, node, *, mac=None, address=None, profile="identity-support", roles=None):
-    directory = state / "enrollment-pki"
+def approval(state, node, *, mac=None, address=None, profile="identity-support", roles=None, farm=DEFAULT_FARM):
+    directory = state / farm.enrollment_dir
     directory.mkdir(mode=0o700, exist_ok=True)
     credential = directory / f"{node}.secret"
     if not credential.exists():
@@ -27,7 +27,7 @@ def approval(state, node, *, mac=None, address=None, profile="identity-support",
     if not inventory.exists():
         if mac is None:
             mac = ssh(state, node, "cat /sys/class/net/mgmt0/address").decode().strip()
-        address = address or NODES[node]
+        address = address or farm.nodes[node]
         now = datetime.datetime.now(datetime.timezone.utc)
         data = {"hosts": [{"hostId": node, "mac": mac, "address": address, "profile": profile,
                            "cell": "cell-1", "pool": "lab-default", "roles": roles or ["compute"], "minimumCPU": 1,
@@ -45,12 +45,12 @@ def deploy(state, node, public_ips=None):
     publish(state, public_ips)
 
 
-def publish(state, public_ips=None, gateway_slots=None, gateway_key=None, wireguard=None, workloads=None, workload_key=None, storage=None, storage_key=None, fence_public=None, function_plans=None, function_domain=None, function_registry=None, telemetry=None, function_scm_domain=None, cost_management=None):
-    directory = state / "enrollment-pki"
+def publish(state, public_ips=None, gateway_slots=None, gateway_key=None, wireguard=None, workloads=None, workload_key=None, storage=None, storage_key=None, fence_public=None, function_plans=None, function_domain=None, function_registry=None, telemetry=None, function_scm_domain=None, cost_management=None, *, farm=DEFAULT_FARM):
+    directory = state / farm.enrollment_dir
     hosts = [host for path in sorted(directory.glob("*-inventory.json")) for host in json.loads(path.read_text())["hosts"]]
     inventory = json.dumps({"hosts": hosts}).encode()
     cert, key = ca(directory, "host-enrollment")
-    for member in NODES:
+    for member in farm.nodes:
         config = json.loads(ssh(state, member, f"cat {DEST}/api.json"))
         extra = {}
         if gateway_slots is not None:
@@ -64,7 +64,7 @@ def publish(state, public_ips=None, gateway_slots=None, gateway_key=None, wiregu
             config["region"]["functionPlans"] = function_plans
             cloud = config["identity"]["cloud"]
             if function_plans:
-                cloud["storageEndpoint"] = "storage." + ARM.removeprefix("arm.")
+                cloud["storageEndpoint"] = "storage." + farm.domain
             else:
                 cloud.pop("storageEndpoint", None)
         if function_domain is not None:
@@ -87,11 +87,11 @@ def publish(state, public_ips=None, gateway_slots=None, gateway_key=None, wiregu
             extra["pki/workload-secrets.key"] = workload_key.read_bytes()
         if function_scm_domain is not None:
             config["region"].update(functionScmDomain=function_scm_domain, functionSlots=True)
-            pki = state / "region-pki"
+            pki = state / farm.pki_dir
             ingress = (pki / "ingress-ca.pem", pki / "ingress-ca.key")
             name = member + "-api-functions-scm"
             extra.update(leaf(pki, name, ingress, "serverAuth",
-                              f"DNS:{ARM},DNS:{IDENTITY},DNS:{GRAPH},DNS:*.{function_scm_domain},IP:{NODES[member]}"))
+                              f"DNS:{farm.arm},DNS:id.{farm.domain},DNS:graph.{farm.domain},DNS:*.{function_scm_domain},IP:{farm.nodes[member]}"))
             config["tls"].update(certificateFile=f"{DEST}/pki/{name}.pem", keyFile=f"{DEST}/pki/{name}.key")
         if public_ips is not None:
             config["region"]["publicIPv4Addresses"] = public_ips
@@ -105,8 +105,8 @@ def publish(state, public_ips=None, gateway_slots=None, gateway_key=None, wiregu
                                "bin/ocean-control-plane.next": (ROOT / "bin/ocean-control-plane").read_bytes(), **extra})
         ssh(state, member, f"sudo mv {DEST}/bin/ocean-control-plane.next {DEST}/bin/ocean-control-plane && "
             "sudo systemctl restart ocean-api.service")
-        wait_api(state, member)
-    print("Host certificate enrollment is ready on all three regional API replicas.")
+        wait_api(state, member, farm)
+    print(f"Host certificate enrollment is ready on all three API replicas in {farm.name}.")
 
 
 def main():

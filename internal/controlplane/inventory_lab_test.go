@@ -36,10 +36,10 @@ func TestPublishLabInventory(t *testing.T) {
 
 func openLabRegion(t *testing.T) *Region {
 	t.Helper()
-	return openNamedLabRegion(t, "farm-1")
+	return openLabRegionAt(t, "farm-1")
 }
 
-func openNamedLabRegion(t *testing.T, name string) *Region {
+func openLabRegionAt(t *testing.T, name string) *Region {
 	t.Helper()
 	endpoints := os.Getenv("OCEAN_E2E_ETCD_ENDPOINTS")
 	if endpoints == "" {

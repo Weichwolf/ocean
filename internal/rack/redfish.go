@@ -27,6 +27,8 @@ type redfishLink struct {
 	Path string `json:"@odata.id"`
 }
 
+var ErrSystemMismatch = errors.New("BMC system serial or UUID does not match approved asset")
+
 // OpenRedfish uses the site's BMC CA and a private credential file.
 func OpenRedfish(caFile, credentialFile string) (*Redfish, error) {
 	client, err := managementClient(caFile)
@@ -58,7 +60,7 @@ func (r *Redfish) Verify(ctx context.Context, asset Asset) error {
 		return err
 	}
 	if system.SerialNumber != asset.Serial || !strings.EqualFold(system.UUID, asset.UUID) {
-		return errors.New("BMC system serial or UUID does not match approved asset")
+		return ErrSystemMismatch
 	}
 	collection := system.EthernetInterfaces.Path
 	if !validRedfishPath(collection) || collection != asset.System+"/EthernetInterfaces" {

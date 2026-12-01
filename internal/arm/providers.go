@@ -127,12 +127,17 @@ func (s Server) provider(w http.ResponseWriter, r *http.Request, scope Subscript
 		namespace = "Ocean.Desktop"
 		types = []providerResourceType{{ResourceType: "personalDesktops", Locations: []string{s.Location}, APIVersions: []string{DesktopAPIVersion}}}
 	case "ocean.compute":
-		if s.ReplicaSets == nil {
+		if s.ReplicaSets == nil && s.GeoReplicaSets == nil {
 			writeError(w, http.StatusNotFound, "InvalidResourceNamespace", "The provider namespace is unsupported.")
 			return
 		}
 		namespace = "Ocean.Compute"
-		types = []providerResourceType{{ResourceType: "replicaSets", Locations: []string{s.Location}, APIVersions: []string{workload.ReplicaSetAPIVersion}}}
+		if s.ReplicaSets != nil {
+			types = append(types, providerResourceType{ResourceType: "replicaSets", Locations: []string{s.Location}, APIVersions: []string{workload.ReplicaSetAPIVersion}})
+		}
+		if s.GeoReplicaSets != nil {
+			types = append(types, providerResourceType{ResourceType: "geoReplicaSets", Locations: []string{s.Location}, APIVersions: []string{workload.GeoReplicaSetAPIVersion}})
+		}
 	case "microsoft.authorization":
 		namespace = "Microsoft.Authorization"
 		types = []providerResourceType{

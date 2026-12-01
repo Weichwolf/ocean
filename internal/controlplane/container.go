@@ -81,9 +81,10 @@ func (r *Region) decryptContainer(scope arm.SubscriptionScope, record containerR
 const replicaControllerActor = "ocean-replica-controller"
 
 type replicaAdmission struct {
-	spreadSet string
-	key       string
-	revision  int64
+	spreadSet  string
+	key        string
+	revision   int64
+	conditions []clientv3.Cmp
 }
 
 func (r *Region) CreateContainerGroup(ctx context.Context, scope arm.SubscriptionScope, actor string, address arm.ResourceAddress,
@@ -151,6 +152,7 @@ func (r *Region) createContainerGroup(ctx context.Context, scope arm.Subscriptio
 			clientv3.Compare(clientv3.Version(key), "=", 0), clientv3.Compare(clientv3.Version(invKey), "=", 0),
 			clientv3.Compare(clientv3.Version(hostKey), "=", 0), clientv3.Compare(clientv3.Version(opKey), "=", 0)}
 		checks = append(checks, admission...)
+		checks = append(checks, replica.conditions...)
 		if replica.key != "" {
 			checks = append(checks, clientv3.Compare(clientv3.ModRevision(replica.key), "=", replica.revision))
 		}
@@ -399,6 +401,7 @@ func (r *Region) mutateContainerGroup(ctx context.Context, scope arm.Subscriptio
 		if replica.key != "" {
 			checks = append(checks, clientv3.Compare(clientv3.ModRevision(replica.key), "=", replica.revision))
 		}
+		checks = append(checks, replica.conditions...)
 		result, err := r.client.Txn(ctx).If(checks...).Then(writes...).Commit()
 		if err != nil || result.Succeeded {
 			return &job, err

@@ -203,7 +203,7 @@ def configure_api(state, pki, ingress, passwords):
     for node, address in NODES.items():
         name = node + "-api-identity"
         config = json.loads(ssh(state, node, f"cat {REGION}/api.json"))
-        config["tls"] = {"certificateFile": f"{REGION}/pki/{name}.pem", "keyFile": f"{REGION}/pki/{name}.key"}
+        config["tls"].update(certificateFile=f"{REGION}/pki/{name}.pem", keyFile=f"{REGION}/pki/{name}.key")
         config["identity"] = {
             "authority": f"https://{IDENTITY}", "provider": f"https://{OAUTH}",
             "providerCAFile": f"{REGION}/pki/ingress-ca.pem", "exchangeSecretDirectory": f"{REGION}/exchange",

@@ -40,6 +40,7 @@ type Server struct {
 	Containers          ContainerGroupStore
 	VirtualMachines     VirtualMachineStore
 	ReplicaSets         ReplicaSetStore
+	GeoReplicaSets      GeoReplicaSetStore
 	Storage             StorageStore
 	SMBShares           SMBStore
 	Desktops            DesktopStore
@@ -140,6 +141,9 @@ func parseRoute(segments []string) armRoute {
 			}
 			if len(segments) == 8 && strings.EqualFold(strings.Join(segments[5:7], "/"), workload.ReplicaSetType) {
 				return armRoute{collection: "replicaSet", group: group, name: segments[7]}
+			}
+			if len(segments) == 8 && strings.EqualFold(strings.Join(segments[5:7], "/"), workload.GeoReplicaSetType) {
+				return armRoute{collection: "geoReplicaSet", group: group, name: segments[7]}
 			}
 			if route, ok := functionSiteRoute(group, segments[5:]); ok {
 				return route
@@ -330,6 +334,8 @@ func (s Server) Handler(fallback http.Handler) http.Handler {
 			s.personalDesktop(ctx, w, r, scope, principal.Subject, reader, route.group, route.name)
 		case "replicaSet":
 			s.replicaSet(ctx, w, r, scope, principal.Subject, reader, route.group, route.name)
+		case "geoReplicaSet":
+			s.geoReplicaSet(ctx, w, r, scope, principal.Subject, reader, route.group, route.name)
 		case "containerGroup":
 			s.containerGroup(ctx, w, r, scope, principal.Subject, reader, route.group, route.name)
 		case "virtualMachine":
@@ -365,7 +371,7 @@ func (s Server) authorizeReader(ctx context.Context, w http.ResponseWriter, r *h
 	if route.collection == "costQuery" && route.group != "" && r.Method == http.MethodPost {
 		return true // The handler checks the explicit resource group grant.
 	}
-	if read && (route.collection == "replicaSet" || route.collection == "workloadMetrics" || route.collection == "resourceHealth" || route.collection == "activityLog" ||
+	if read && (route.collection == "replicaSet" || route.collection == "geoReplicaSet" || route.collection == "workloadMetrics" || route.collection == "resourceHealth" || route.collection == "activityLog" ||
 		route.collection == "groups" || route.collection == "inventory" || route.collection == "resource" || route.collection == "deployment" || networkResource || route.collection == "containerGroup" || route.collection == "virtualMachine" || route.collection == "storageAccount" || route.collection == "functionPlan" || functionRead ||
 		route.collection == "smbShare" || route.collection == "personalDesktop" || route.collection == "roleassignments" && route.group != "") {
 		return true // Scoped reads apply the grant in the same store operation as the resource read.

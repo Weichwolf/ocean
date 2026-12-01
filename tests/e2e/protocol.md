@@ -43,8 +43,15 @@ Keep workload source and runtime configuration beside each Containerfile. Keep l
 | --- | --- |
 | `single-farm-3` | Smoke tests, automatic enrollment, management quorum, and local service checks |
 | `scale-16` | Sixteen small nodes, mixed RAM and CPU profiles, placement, and worker drain |
-| `geo-4x3` | Four independent logical farms and initial WireGuard mesh and federation setup |
-| `geo-4x4` | Enroll one additional node per farm, then exercise node, tunnel, and whole-farm loss |
+| `geo-4x3` | Four independent KVM farms with native WireGuard pairing, routed TLS and origin farm failure |
+| `geo-4x4` | Repeat integrated mesh and service failure checks with four additional enrolled nodes |
+| `geo-continuity` | Repeat the customer and mesh faults before and after first-boot enrollment on the same four-farm lab |
+| `farm-pairing` | Exercise authenticated farm pairs, allowed routes and path loss over native WireGuard with four local quorums |
+| `farm-routing` | Exercise BGP and BFD route failover and application traffic on both native WireGuard paths |
+| `geo-ingress` | Exercise both public HTTPS edges with fresh and cached DNS after one origin farm loses both WireGuard paths |
+| `geo-kvm-quorums` | Expand four independent three-voter KVM farms by enrolling a fourth worker and verify management gateway recovery |
+| `geo-placement` | Verify stateless target admission, cold reservations, activation and partition behavior over the paired KVM mesh |
+| `geo-arm` | Provision fixed geo replicas from one home ARM endpoint and confirm deferred retirement and quota release |
 | `ipsec-gateway` | Check IKEv2 peer authentication, routed traffic, forwarding expiry, and cleanup in a disposable Debian KVM guest |
 | `ipsec-control` | Check regional VPN reservations, assignment authorization, status freshness, and teardown against real etcd |
 | `ipsec-profile` | Create and remove VPN resources with stock Azure CLI and verify the installed gateway worker against a native strongSwan peer |
@@ -55,6 +62,193 @@ Keep workload source and runtime configuration beside each Containerfile. Keep l
 | `domain-join` | Verify Samba AD domain join and sign-in with Debian, Windows Server 2025 Core, and Windows 11 Pro or Enterprise Evaluation |
 | `managed-directory` | Exercise startup identity authorization, controller health, bidirectional AD replication, SYSVOL policy and ACL replication, outages, and the pinned Azure CLI management contract |
 | `vm-worker` | Exercise stock Azure CLI VM lifecycle, tenant boundaries and quota accounting, then confirm out-of-band fencing and read a persisted Windows checkpoint on the replacement |
+
+### Farm pairing
+
+The `farm-pairing` profile starts two independent test underlays, eight
+WireGuard gateways, and four three-voter etcd stores. It runs inside new
+Linux user and network namespaces. Install WireGuard tools, dnsmasq, iproute2,
+iputils, bind9-dnsutils, OpenSSL, and etcd with etcdctl. Override tool paths using
+`OCEAN_E2E_WG_BINARY`, `OCEAN_E2E_DNSMASQ_BINARY`,
+`OCEAN_E2E_ETCD_BINARY`, and `OCEAN_E2E_ETCDCTL_BINARY` if needed.
+
+```sh
+OCEAN_E2E_PROFILE=farm-pairing go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+The measurement artifact records the time to all pairings and the time
+to observe path lease withdrawal after loss of a WAN or a farm. The
+management probe checks the surviving regional readiness endpoints.
+`PROFILE-04` through `PROFILE-06` cover the KVM service and independent-site gates.
+
+### Farm routing
+
+Install BIRD 2 and procps in addition to the pairing tools. Set
+`OCEAN_E2E_BIRD_BINARY` when its executable is outside the standard
+Debian location and `OCEAN_E2E_BIRDC_BINARY` if birdc is elsewhere.
+
+```sh
+OCEAN_E2E_PROFILE=farm-routing go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+`FED-02` runs the generated configuration on each lab gateway and its
+local fabric router. The client and HTTP service have a separate
+workload network. The probe checks the selected Linux next hop and
+the HTTP response before and after gateway process loss, WAN loss and
+recovery. It reports elapsed time and failed requests up to the first
+successful probe on each expected path. A known peer also advertises an
+unapproved prefix, which the receiving gateway filters. Both links of one farm are
+then disconnected. Its prefixes become unreachable, and a workload
+in another farm still answers.
+
+### Geo HTTPS ingress
+
+Use the routing tools and HAProxy 3.0 on Debian. Set
+`OCEAN_E2E_HAPROXY_BINARY` if HAProxy is installed outside `/usr/sbin`.
+This profile builds the routing topology in Linux namespaces and uses two
+authoritative dnsmasq instances and TLS origin servers with independent keys.
+
+```sh
+OCEAN_E2E_PROFILE=geo-ingress go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+`FED-03` first obtains both addresses from each authoritative resolver and
+observes each edge serving both origins. The probe cuts both WAN links to
+one origin farm, stops its server and one authoritative DNS responder, and
+repeats TLS requests to both edges. One client per edge reuses the original
+DNS address and another looks up the unchanged record through the remaining
+authority. `evidence/geo-ingress.json` records the cache lifetime, first
+response from the surviving origin, and failed probes per client. A separate
+check presents an origin certificate with the wrong service name and expects
+HTTP 503. The geo KVM profiles and independent-site gate cover the full
+workload and farm acceptance.
+
+### Four-farm KVM quorums
+
+Prepare the running `geo-4x3` lab and its four regional management stacks.
+`FED-04` transitions this disposable state directory to `geo-4x4`. It creates
+the private enrollment manifest for each new node, starts the approved
+guests together, then waits for local agent readiness and matches each
+registration to the atomic credential redemption in the corresponding
+quorum. Start from a fresh 4×3 state for a repeat run. The final fault probe
+stops each farm's active management gateway and restores it after measuring
+HTTPS recovery and checking both surviving voters. The evidence includes
+running QEMU topology, trust-root fingerprints, cluster and voter identities,
+worker registration and gateway recovery. [Lab preparation](../../lab/README.md#four-farm-management-and-enrollment)
+
+### Integrated KVM farm mesh
+
+`FED-05` uses the regional KVM quorums and their management operators
+to inspect the exact durable pair records and current path leases. It
+checks 12 routed directions and intercepts rejected pairing offers with
+a mismatched origin network or farm identity. The single-gateway fault
+powers off the current owner of the customer HTTPS address in farm 3.
+Clients with a fresh DNS lookup and the previously recorded address both
+have a ten-second recovery budget and must keep receiving responses once
+HTTPS returns. The test verifies local management and access from farm 4.
+The WAN fault cuts the first gateway's underlay in farm 1 and measures
+time to the first TLS response through the surviving BFD-selected route. The complete-farm
+fault powers off all guests in farm 1. Two separate customer networks
+request the same service from their respective HTTPS edges with fresh
+and cached DNS addresses. Probes start before shutdown and log errors
+during shutdown. The recovery interval starts when the final guest
+stops. Surviving farm management, unreachable route
+installation, restored origin health and unchanged pair records have
+separate assertions. [Lab preparation](../../lab/README.md#integrated-kvm-mesh-and-origin-failover)
+
+`PROFILE-04` runs these checks on a single lab before and after expansion.
+Select `geo-continuity`, supply the running `geo-4x3` state and the agent
+package, and set the Go test timeout to at least 25 minutes. The enrollment
+stage checks membership, independent trust roots and management recovery
+for each farm. The second mesh run uses the existing pairing and gateway
+configuration. Both topology snapshots, fault measurements and durable
+pairing revisions are recorded in `evidence/geo-continuity.json`.
+
+### Federated target placement
+
+`FED-06` uses the paired `geo-4x4` topology with the enrolled fourth node
+in farm 2. Its target grant binds a pinned HTTP image to a fixture tenant,
+subscription and delegated private subnet. Run it in a disposable lab.
+
+```sh
+OCEAN_E2E_PROFILE=geo-placement OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+The two gateway paths race placement against one shared quota slot. The
+winning reservation is promoted to a live rootless Podman workload and
+probed from another guest. To test the authority check, the probe blocks
+the target's outbound federation heartbeats to the home farm while
+preserving inbound mTLS and workload traffic. After leases expire, the
+authenticated retirement request receives HTTP 503 and the HTTP fixture
+continues serving. The probe restores heartbeats, retires the allocation
+and exercises the recovered quota. The scaling-policy API and automatic
+multi-farm reconciliation are qualified separately by `PROFILE-06`.
+
+### Geo replica sets through ARM
+
+Run `FED-07` on the paired `geo-4x4` KVM lab after preparing PostgreSQL,
+Keycloak and the pinned Azure CLI in farm 1. The probe sets up target
+grants and real enrolled compute agents in farms 3 and 4. All resource
+requests use the `FED-07` rows in the CLI contract matrix.
+
+```sh
+OCEAN_E2E_PROFILE=geo-arm OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+The probe checks the fixed placement, replay and target rejection from
+`az rest`, then reads the two live workloads through their private
+endpoints. During an injected loss of target authority it requests
+deletion, verifies the absence of new outgoing intents and verifies
+that both workloads still serve. Recovery must remove the ARM resource
+and release quota in both targets. CPU-driven scaling, public ingress
+and stateful recovery retain their separate acceptance cases.
+
+### Geo writer authority
+
+Run `FED-08` on the 4x4 KVM lab. The probe runs a dedicated three-voter
+etcd quorum in farms 2, 3 and 4 on a separate TLS-protected coordination
+path. It starts independent `ocean-geo-recovery` API replicas. The runner
+uses mTLS farm identities and signed checkpoint test fixtures. It observes
+the original writer's virtual power-off before issuing the interlock proof.
+
+```sh
+OCEAN_E2E_PROFILE=geo-recovery-authority OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+The authority refuses a missing fence, an expired recovery point, a
+checkpoint without a valid target signature and an unapproved farm. Two
+unavailable members leave the writer unchanged. With a surviving quorum,
+two eligible farms submit competing transfers and exactly one succeeds.
+A replay returns the same epoch and the recovered voter observes the same
+writer. `PROFILE-05` covers the recovered encrypted workload and client I/O.
+
+### Geo autoscaling
+
+Run `PROFILE-06` on the paired `geo-4x4` KVM topology with the home ARM and
+identity service prepared as for `FED-07`. Supply the Debian agent package.
+The probe enrolls three workers in each target farm and prepares a separate
+telemetry quorum there. Run the probe in a disposable lab.
+
+```sh
+OCEAN_E2E_PROFILE=geo-autoscale OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  OCEAN_E2E_PACKAGE="$OCEAN_AGENT_DEB" \
+  go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+The probe configures two ready replicas and four standby slots using stock
+`az rest`. Customer guests send HTTP requests to the baseline replicas to
+drive CPU load. The API must show four ready replicas and two untouched
+reserve slots at peak. The probe removes demand, stops one target's telemetry
+quorum and checks that placement holds until metrics return. It then drops
+both home-to-target authority paths under load, repeats the same ARM PUT
+and verifies that no placement changes while partitioned. It measures scale
+out and scale in, checks allocation identity and quota throughout, and
+records the observations in `evidence/geo-autoscale.json`.
+
+### Other profile probes
 
 Set `OCEAN_E2E_IPSEC_LAB_STATE` to the prepared guest state from the
 [IPsec lab guide](../../lab/README.md#routed-ipsec-gateway-probe) to run
@@ -110,7 +304,7 @@ OCEAN_E2E_PROFILE=rack-inventory go test -tags=e2e -count=1 ./tests/e2e -run '^T
 The probe starts an isolated authoritative primary on an unprivileged local
 port. It records the address owners, etcd revisions and reconciliation time
 and checks A records with an independent DNS client. The Redfish and Ironic
-endpoints are TLS fixtures. Physical rack commissioning uses `PROD-03`.
+endpoints are TLS fixtures.
 
 Run `RACK-02` with the same DNS and etcd prerequisites, KVM on an x86-64
 host, ssh, genisoimage, a Debian 13 generic cloud QCOW2 image and the built
@@ -121,11 +315,22 @@ OCEAN_E2E_RACK_IMAGE="$DEBIAN_IMAGE" OCEAN_E2E_RACK_PACKAGE="$AGENT_DEB" \
   OCEAN_E2E_PROFILE=rack-install go test -tags=e2e -count=1 ./tests/e2e -run '^TestAcceptance$'
 ```
 
-The lab captures the ConfigDrive from the approved Ironic request and
-uses it to seed the actual Debian guest. The probe records the early
+The `rack-install` profile runs both probes and combines their evidence for
+`PROD-03`. The lab captures the ConfigDrive from the approved Ironic request
+and uses it to seed the actual Debian guest. The probe records the early
 enrollment denial, runtime readiness, image and package digests, first
 boot duration, and readiness and certificate recovery after a disk reboot.
-Physical Ironic conductor and firmware actions remain part of `PROD-03`.
+
+Use `rack-site` to observe the same scenario with physical test servers and
+an existing region running its real Redfish and Ironic provisioning flow.
+Set `OCEAN_E2E_RACK_SITE` to a private JSON file containing `regionConfig`,
+`approvedHost`, `rejectedHost`, `sshUser`, `sshKey` and `knownHosts`. Use
+absolute file paths. Prepare both IDs in the signed test inventory and give
+the rejected entry a different serial or UUID from its BMC. Start observing
+before the new server enrolls. The probe checks the BMC, Ironic allocation,
+DNS and host placement, then requests a normal reboot over authenticated
+SSH. Supply pinned test host keys or a trusted site SSH host CA. The
+development acceptance command remains `rack-install`.
 
 ### Workplace profile probes
 
@@ -205,7 +410,7 @@ availability. A third guest verifies real DNS, Kerberos and SMB service
 with either virtual host stopped. The [lab guide](../../lab/README.md#fresh-directory-with-packaged-agents)
 describes the package and image inputs.
 
-Record the environment for each run. Production runs use qualified independent physical hosts or sites as required by the selected cases.
+Record the environment for each run. Use independent virtual failure domains on the development platform for cases involving node, network, storage or farm loss.
 
 Select `WORKPLACE-25` for the native SMB member check. The joined Debian
 guest requests personal CIFS tickets and exercises the read-write, read-only,
@@ -316,7 +521,7 @@ the ready workload state, the operation record and the reservation charge.
 Run the discarded-response and controller-restart checks against the
 separate ARM deletion operation.
 
-Report each selected case as `PASS`, `FAIL`, `BLOCKED`, or `SKIP`. Phase-one approval requires a `PASS` for every `required` case in the matrix. Production and enabled compatibility profiles also require their applicable cases to pass. Store or publish run evidence as build artifacts so the release can be verified from the recorded inputs, limits, and results.
+Report each selected case as `PASS`, `FAIL`, `BLOCKED`, or `SKIP`. Phase-one acceptance requires a `PASS` for every `required` case in the matrix and the applicable cases of each enabled profile. Store run evidence with the recorded development environment, limits and results.
 
 ## Run the local suite
 

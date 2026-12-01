@@ -39,7 +39,7 @@ func TestRackInstallAndJoin(t *testing.T) {
 	defer cancel()
 	directory := t.TempDir()
 	name := "rack-" + strings.ToLower(rand.Text())
-	primary, peer := openNamedLabRegion(t, name), openNamedLabRegion(t, name)
+	primary, peer := openLabRegionAt(t, name), openLabRegionAt(t, name)
 	if err := primary.bootstrap(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestRackInstallAndJoin(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	restarted := openNamedLabRegion(t, name)
+	restarted := openLabRegionAt(t, name)
 	configureRackLabController(t, restarted, cfg)
 	restarted.reconcileRackFeed(ctx, logger)
 	assertNoRackJoin(t, ctx, restarted, asset.HostID)
@@ -138,29 +138,11 @@ func TestRackInstallAndJoin(t *testing.T) {
 			!host.Report.RootlessPodman || host.Report.OSVersion != "13" || approved.TokenSHA256 != deployment.CredentialDigest {
 			t.Fatal("qualified host does not match its rack approval")
 		}
-		return ssh("cloud-init status --wait >/dev/null && ip -4 -o addr show dev mgmt0 | grep -q '10.0.2.44/24' && " +
-			`test "$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/readyz)" = 204 && ` +
-			"cat /proc/sys/kernel/random/boot_id && sudo sha256sum /var/lib/ocean-agent/host-enrollment/identity.crt && " +
-			`dpkg-query -W -f='${Version}\n' ocean-agent`)
+		return rackGuestBoot(ssh, reservation.Address)
 	}
-	first := awaitRackLabGuest(t, ctx, ready)
+	first := awaitRackGuest(t, ctx, ready)
 	readyElapsed := time.Since(newGuest)
-	reboot := time.Now()
-	if _, err := ssh("sudo systemctl reboot --no-block"); err != nil {
-		t.Fatal(err)
-	}
-	second := awaitRackLabGuest(t, ctx, func() (string, error) {
-		current, err := ready()
-		if current == first {
-			return "", fmt.Errorf("waiting for Debian to reboot")
-		}
-		return current, err
-	})
-	previous, current := strings.Split(first, "\n"), strings.Split(second, "\n")
-	if len(previous) != 3 || len(current) != 3 || previous[0] == current[0] || previous[1] != current[1] || previous[2] != current[2] {
-		t.Fatal("guest did not preserve its installed agent and certificate across reboot")
-	}
-	rebootElapsed := time.Since(reboot)
+	current, rebootElapsed := rebootRackGuest(t, ctx, first, ssh, ready)
 	restarted.reconcileRackFeed(ctx, logger)
 	site.mu.Lock()
 	events := slices.Clone(site.events)
@@ -169,7 +151,7 @@ func TestRackInstallAndJoin(t *testing.T) {
 		t.Fatalf("unexpected Ironic transitions: %v", events)
 	}
 	if path := os.Getenv("OCEAN_E2E_RACK_EVIDENCE"); path != "" {
-		data, err := json.MarshalIndent(map[string]any{"commissioningCalls": events, "address": address.String(),
+		data, err := json.MarshalIndent(map[string]any{"backend": "kvm", "commissioningCalls": events, "address": address.String(),
 			"allocationId": deployment.ID, "debianImageSHA256": site.imageSHA, "agentPackageSHA256": cfg.Installation.AgentSHA256,
 			"enrollmentBeforeActivationHTTP": 401, "readyHTTP": 204, "firstBootToReadyMilliseconds": readyElapsed.Milliseconds(),
 			"diskRebootToReadyMilliseconds": rebootElapsed.Milliseconds(), "certificateSHA256": strings.Fields(current[1])[0],
@@ -179,6 +161,34 @@ func TestRackInstallAndJoin(t *testing.T) {
 		}
 		writeRackLabFile(t, filepath.Dir(path), filepath.Base(path), append(data, '\n'))
 	}
+}
+
+func rackGuestBoot(ssh func(string) (string, error), address netip.Prefix) (string, error) {
+	return ssh("cloud-init status --wait >/dev/null && ip -4 -o addr show dev mgmt0 | grep -Fq ' " + address.String() + " ' && " +
+		`test "$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/readyz)" = 204 && ` +
+		"cat /proc/sys/kernel/random/boot_id && sudo sha256sum /var/lib/ocean-agent/host-enrollment/identity.crt && " +
+		`dpkg-query -W -f='${Version}\n' ocean-agent`)
+}
+
+func rebootRackGuest(t *testing.T, ctx context.Context, first string, ssh func(string) (string, error),
+	ready func() (string, error)) ([]string, time.Duration) {
+	t.Helper()
+	started := time.Now()
+	if _, err := ssh("sudo systemctl reboot --no-block"); err != nil {
+		t.Fatal(err)
+	}
+	second := awaitRackGuest(t, ctx, func() (string, error) {
+		current, err := ready()
+		if current == first {
+			return "", fmt.Errorf("waiting for Debian to reboot")
+		}
+		return current, err
+	})
+	previous, current := strings.Split(first, "\n"), strings.Split(second, "\n")
+	if len(previous) != 3 || len(current) != 3 || previous[0] == current[0] || previous[1] != current[1] || previous[2] != current[2] {
+		t.Fatal("the host did not preserve its installed agent and certificate across reboot")
+	}
+	return current, time.Since(started)
 }
 
 func configureRackLabController(t *testing.T, controller *Region, cfg rackProvisioningConfig) {
@@ -455,7 +465,7 @@ func runRackLabCommand(t *testing.T, ctx context.Context, binary string, args ..
 	}
 }
 
-func awaitRackLabGuest(t *testing.T, ctx context.Context, check func() (string, error)) string {
+func awaitRackGuest(t *testing.T, ctx context.Context, check func() (string, error)) string {
 	t.Helper()
 	var lastErr error
 	for ctx.Err() == nil {
