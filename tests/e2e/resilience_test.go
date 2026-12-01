@@ -23,6 +23,12 @@ func resilienceSteps(options labOptions) []harness.Step {
 		[]string{"FED-05"}, []string{"geo-kvm-mesh.json"}, "--profile", options.geoTopology)
 	geoMesh.LabProfile = options.geoTopology
 	geoMesh.Timeout = 18 * time.Minute
+	geoContinuity := probe("geo-continuity", options.geo, "OCEAN_E2E_GEO_STATE", "verify_geo_continuity.py",
+		[]string{"PROFILE-04"}, []string{"geo-continuity.json"}, "--package", options.packageDeb)
+	// This probe owns the topology transition and restores guests after each fault.
+	geoContinuity.LabState = ""
+	geoContinuity.Timeout = 22 * time.Minute
+	geoContinuity = requireFile(geoContinuity, options.packageDeb, "OCEAN_E2E_PACKAGE")
 	geoPlacement := probe("geo-placement-target", options.geo, "OCEAN_E2E_GEO_STATE", "verify_geo_placements.py",
 		[]string{"FED-06"}, []string{"geo-placement.json"})
 	geoPlacement.LabProfile = "geo-4x4"
@@ -45,6 +51,7 @@ func resilienceSteps(options labOptions) []harness.Step {
 		geoIngressStep(options.evidence),
 		geoQuorums,
 		geoMesh,
+		geoContinuity,
 		geoPlacement,
 		geoARM,
 		geoAutoscale,

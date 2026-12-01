@@ -196,8 +196,79 @@ WantedBy=multi-user.target
         list(pool.map(configure, deploy))
 
 
-def edge_address(farm):
-    return f"10.233.{farm}.11"
+def edge_address(farm, index=0):
+    return f"10.233.{farm}.{10 + index}"
+
+
+def edge_vrrp(farm, index):
+    return f"""global_defs {{
+  script_user root
+  enable_script_security
+}}
+vrrp_script check_https {{
+  script "/usr/bin/systemctl is-active --quiet ocean-geo-edge.service"
+  interval 1
+}}
+vrrp_instance GEO_HTTPS {{
+  state BACKUP
+  interface customer0
+  virtual_router_id 52
+  priority {120 if index == 1 else 100}
+  nopreempt
+  advert_int 1
+  unicast_src_ip {edge_address(farm, index)}
+  unicast_peer {{
+    {edge_address(farm, 3 - index)}
+  }}
+  virtual_ipaddress {{
+    {edge_address(farm)}/24 dev customer0
+  }}
+  track_script {{
+    check_https
+  }}
+}}
+""".encode()
+
+
+def deploy_edge(state, pki, front_ca, origin_cas, farm, index):
+    guest, address = node(farm, index), edge_address(farm)
+    resolver = edge_address(farm, index)
+    name = f"edge-{farm}-{index}"
+    certificate = leaf(pki, name, front_ca, "serverAuth", f"DNS:{HOST}")
+    configuration = {"policy": policy(farm), "listen": f"{address}:{PORT}", "sourceIPv4": work(farm, 10 + index),
+                     "hostname": HOST, "certificateFile": f"{DEST}/pki/edge.key", "healthPath": "/readyz",
+                     "origins": {farm_name(peer): {"address": f"{work(peer, 13)}:{ORIGIN_PORT}",
+                                                   "caFile": f"{DEST}/pki/{authority[0].name}"
+                                                   } for peer, authority in origin_cas.items()}}
+    files = {"bin/ocean-geo-ingress": (ROOT / "bin/ocean-geo-ingress").read_bytes(), "edge.json": json.dumps(configuration).encode(),
+             "pki/edge.key": certificate[f"pki/{name}.pem"] + certificate[f"pki/{name}.key"],
+             "edge-vrrp.conf": edge_vrrp(farm, index), "edge-sysctl.conf": b"net.ipv4.ip_nonlocal_bind=1\n",
+             "edge-dns.conf": f"""no-resolv
+no-hosts
+bind-interfaces
+listen-address={resolver}
+auth-server=ns{index}.{ZONE},customer0
+auth-zone={ZONE},10.233.{farm}.0/24
+auth-ttl=60
+auth-sec-servers=ns{3 - index}.{ZONE}
+host-record={HOST},{address}
+host-record=ns1.{ZONE},{edge_address(farm, 1)}
+host-record=ns2.{ZONE},{edge_address(farm, 2)}
+""".encode()}
+    files.update({f"pki/{cert.name}": cert.read_bytes() for cert, _ in origin_cas.values()})
+    upload(state, guest, files, DEST)
+    ssh(state, guest, f"{DEST}/bin/ocean-geo-ingress -config {DEST}/edge.json > $HOME/ocean-geo-edge.cfg && "
+        f"sudo install -m 0644 $HOME/ocean-geo-edge.cfg {DEST}/edge.conf && rm $HOME/ocean-geo-edge.cfg && "
+        f"/usr/sbin/haproxy -c -f {DEST}/edge.conf && "
+        f"sudo install -m 0644 {DEST}/edge-sysctl.conf /etc/sysctl.d/90-ocean-geo-edge.conf && "
+        f"sudo sysctl -q -p /etc/sysctl.d/90-ocean-geo-edge.conf")
+    install_units(state, guest, {
+        "units/ocean-geo-edge.service": unit(f"/usr/bin/nice -n 10 /usr/sbin/haproxy -db -f {DEST}/edge.conf", "ocean"),
+        "units/ocean-geo-edge-dns.service": unit(f"/usr/sbin/dnsmasq --keep-in-foreground --conf-file={DEST}/edge-dns.conf"),
+        "units/ocean-geo-edge-vip.service": unit(f"/usr/sbin/keepalived --vrrp --dont-fork --log-console --use-file {DEST}/edge-vrrp.conf "
+                                                 f"--pid=/run/ocean-geo-edge.pid --vrrp_pid=/run/ocean-geo-edge-vrrp.pid",
+                                                 after="network-online.target ocean-geo-edge.service"),
+    }, ["ocean-geo-edge", "ocean-geo-edge-dns", "ocean-geo-edge-vip"])
 
 
 def deploy_service(state, pki):
@@ -213,34 +284,9 @@ def deploy_service(state, pki):
         install_units(state, node(farm, 3), files, ["ocean-geo-origin"])
 
     for farm in CLIENT_FARMS:
-        guest, address = gateway(farm, PATHS[0]), edge_address(farm)
-        name = f"edge-{farm}"
-        certificate = leaf(pki, name, front_ca, "serverAuth", f"DNS:{HOST}")
-        configuration = {"policy": policy(farm), "listen": f"{address}:{PORT}", "sourceIPv4": work(farm, 11),
-                         "hostname": HOST, "certificateFile": f"{DEST}/pki/edge.key", "healthPath": "/readyz",
-                         "origins": {farm_name(peer): {"address": f"{work(peer, 13)}:{ORIGIN_PORT}",
-                                                       "caFile": f"{DEST}/pki/{authority[0].name}"} for peer, authority in origin_cas.items()}}
-        files = {"bin/ocean-geo-ingress": (ROOT / "bin/ocean-geo-ingress").read_bytes(), "edge.json": json.dumps(configuration).encode(),
-                 "pki/edge.key": certificate[f"pki/{name}.pem"] + certificate[f"pki/{name}.key"],
-                 "edge-dns.conf": f"""no-resolv
-no-hosts
-bind-interfaces
-listen-address={address}
-auth-server=ns-{farm}.{ZONE},customer0
-auth-zone={ZONE},10.233.{farm}.0/24
-auth-ttl=60
-host-record={HOST},{address}
-host-record=ns-{farm}.{ZONE},{address}
-""".encode()}
-        files.update({f"pki/{cert.name}": cert.read_bytes() for cert, _ in origin_cas.values()})
-        upload(state, guest, files, DEST)
-        ssh(state, guest, f"{DEST}/bin/ocean-geo-ingress -config {DEST}/edge.json > $HOME/ocean-geo-edge.cfg && "
-            f"sudo install -m 0644 $HOME/ocean-geo-edge.cfg {DEST}/edge.conf && rm $HOME/ocean-geo-edge.cfg && "
-            f"/usr/sbin/haproxy -c -f {DEST}/edge.conf")
-        install_units(state, guest, {
-            "units/ocean-geo-edge.service": unit(f"/usr/bin/nice -n 10 /usr/sbin/haproxy -db -f {DEST}/edge.conf", "ocean"),
-            "units/ocean-geo-edge-dns.service": unit(f"/usr/sbin/dnsmasq --keep-in-foreground --conf-file={DEST}/edge-dns.conf"),
-        }, ["ocean-geo-edge", "ocean-geo-edge-dns"])
+        for index in (1, 2):
+            deploy_edge(state, pki, front_ca, origin_cas, farm, index)
         customer = f"{farm_name(farm)}-customer"
         upload(state, customer, {"pki/front.pem": front_ca[0].read_bytes()}, DEST)
-        ssh(state, customer, f"sudo resolvectl dns customer0 {address} && sudo resolvectl domain customer0 '~{ZONE}'")
+        ssh(state, customer, f"sudo resolvectl dns customer0 {edge_address(farm, 1)} {edge_address(farm, 2)} && "
+            f"sudo resolvectl domain customer0 '~{ZONE}'")

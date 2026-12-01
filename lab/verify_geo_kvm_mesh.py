@@ -84,8 +84,8 @@ def origin(state, source, target):
 def customer_address(state, farm):
     customer = f"{farm_name(farm)}-customer"
     command = "sudo resolvectl flush-caches && " + shlex.join([
-        "python3", "-c", "import socket,sys; print(socket.gethostbyname(sys.argv[1]))", HOST])
-    address = ssh(state, customer, command, timeout=6).decode().strip()
+        "timeout", "6", "python3", "-c", "import socket,sys; print(socket.gethostbyname(sys.argv[1]))", HOST])
+    address = ssh(state, customer, command, timeout=9).decode().strip()
     require(address == edge_address(farm), f"the authoritative address changed for {customer}")
     return address
 
@@ -138,6 +138,80 @@ def fail_path(state):
     eventually(lambda: recovered(PATHS[0]), 20)
     eventually(lambda: live_paths(state, FARMS), 30)
     return result
+
+
+def edge_owns_address(state, farm, guest):
+    return edge_address(farm) + "/24" in ssh(state, guest, "ip -4 -o addr show dev customer0", timeout=6).decode()
+
+
+def edge_owner(state, farm, edges):
+    owners = [guest for guest in edges if edge_owns_address(state, farm, guest)]
+    require(len(owners) == 1, "the customer HTTPS address must have a unique owner")
+    return owners[0]
+
+
+def fail_edge(state, profile, cached):
+    farm = CLIENT_FARMS[0]
+    region = Farm(farm)
+    edges = [gateway(farm, path) for path in PATHS]
+    primary = edge_owner(state, farm, edges)
+    secondary = next(guest for guest in edges if guest != primary)
+    resolvers = [edge_address(farm, edges.index(guest) + 1) for guest in (primary, secondary)]
+    ssh(state, f"{farm_name(farm)}-customer", f"sudo resolvectl dns customer0 {' '.join(resolvers)}")
+    require(customer_address(state, farm) == cached[farm], "the primary resolver changed the customer address")
+    ssh(state, secondary, "systemctl is-active ocean-geo-edge.service ocean-geo-edge-dns.service ocean-geo-edge-vip.service")
+    ready = Barrier(3)
+    stopped = False
+    offline_at = None
+    started = None
+
+    def continuity(fresh):
+        attempts, failed, recovered = 0, 0, None
+        require(request(state, farm, cached[farm]) in ("farm-1", "farm-2"), "the customer service was unavailable before gateway loss")
+        ready.wait(12)
+        while offline_at is None or time.monotonic() - offline_at < 10:
+            began = time.monotonic()
+            try:
+                address = customer_address(state, farm) if fresh else cached[farm]
+                served = request(state, farm, address) in ("farm-1", "farm-2")
+            except RuntimeError:
+                served = False
+            if offline_at is not None and began >= offline_at:
+                attempts += 1
+                if served and recovered is None:
+                    recovered = round((time.monotonic() - started)*1000)
+                if not served:
+                    failed += 1
+                    require(recovered is None, "the customer service failed again after gateway recovery")
+            time.sleep(0.2)
+        require(attempts >= 3 and recovered is not None and recovered <= 10_000,
+                f"local gateway loss exceeded the HTTPS recovery budget for {'fresh' if fresh else 'cached'} DNS")
+        return {"dns": "fresh" if fresh else "cached", "attemptsAfterPowerOff": attempts,
+                "failedAfterPowerOff": failed, "firstHTTPSMilliseconds": recovered}
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            probes = [pool.submit(continuity, fresh) for fresh in (False, True)]
+            ready.wait(12)
+            started = time.monotonic()
+            try:
+                run([LAB, "stop", "-state", state, primary])
+                stopped = True
+            finally:
+                offline_at = time.monotonic()
+            eventually(lambda: management(state, region), 12)
+            clients = [probe.result() for probe in probes]
+        require(edge_owns_address(state, farm, secondary), "the surviving gateway did not take the customer address")
+        require(request(state, CLIENT_FARMS[1], cached[CLIENT_FARMS[1]]) in ("farm-1", "farm-2"),
+                "gateway loss affected the other access farm")
+        return {"failedGateway": primary, "survivingGateway": secondary, "serviceAddress": cached[farm],
+                "clientProbes": clients, "regionalManagementRecovered": True, "otherAccessFarmReady": True}
+    finally:
+        if stopped:
+            run([LAB, "up", "-state", state, "-profile", profile, "-only", primary])
+            eventually(lambda: quorum(state, region), 60)
+            eventually(lambda: live_paths(state, FARMS), 45)
+            eventually(lambda: edge_owner(state, farm, edges), 20)
 
 
 def fail_farm(state, profile, planned, cached):
@@ -203,17 +277,19 @@ def fail_farm(state, profile, planned, cached):
         eventually(lambda: live_paths(state, FARMS), 45)
 
 
-def verify(state, profile):
+def verify(state, profile, *, configure=True):
     planned, wan = plan(state, profile)
     pki = state / "geo-mesh-pki"
     pki.mkdir(mode=0o700, exist_ok=True)
-    deploy_routing(state, pki, wan)
+    if configure:
+        deploy_routing(state, pki, wan)
     eventually(lambda: live_paths(state, FARMS), 60)
     pairs = durable_pairs(state)
     eventually(lambda: check_routes(state), 25)
     print("All six farm pairs have both paths and all twelve routed directions respond.", flush=True)
-    deploy_service(state, pki)
-    upload(state, node(3, 3), {"pki/origin-ca-1.pem": (pki / "origin-ca-1.pem").read_bytes()}, DEST)
+    if configure:
+        deploy_service(state, pki)
+        upload(state, node(3, 3), {"pki/origin-ca-1.pem": (pki / "origin-ca-1.pem").read_bytes()}, DEST)
     cached = {farm: eventually(lambda: customer_address(state, farm), 20) for farm in CLIENT_FARMS}
 
     def both_origins():
@@ -223,14 +299,20 @@ def verify(state, profile):
 
     eventually(both_origins, 25)
     reject_unapproved(state)
+    one_edge = fail_edge(state, profile, cached)
+    print("The local HTTPS address moved with the cached value unchanged and a second authoritative DNS server available.", flush=True)
     one_path = fail_path(state)
     print("The backup WAN carried origin TLS and the preferred WAN recovered.", flush=True)
     whole_farm = fail_farm(state, profile, planned, cached)
     require(durable_pairs(state) == pairs, "recovery changed a durable pairing")
     eventually(both_origins, 25)
+    identities = {farm_name(farm): {peer: {"id": json.loads(base64.b64decode(row["value"]))["id"],
+                                          "createdRevision": row["create_revision"], "modifiedRevision": row["mod_revision"]}
+                                   for peer, row in rows.items()} for farm, rows in pairs.items()}
     return {"profile": profile.stem, "kvmFarms": len(FARMS), "pairedFarmPairs": 6, "initialLivePaths": 24,
             "routedPairs": 12, "unapprovedRouteHTTPStatus": 403, "unapprovedIdentityHTTPStatus": 403,
-            "clientAddressesBeforeLoss": cached, "wanFailover": one_path, "farmLoss": whole_farm, "durablePairingReused": True}
+            "clientAddressesBeforeLoss": cached, "accessGatewayLoss": one_edge, "wanFailover": one_path,
+            "farmLoss": whole_farm, "durablePairingReused": True, "pairRecords": identities}
 
 
 def main():

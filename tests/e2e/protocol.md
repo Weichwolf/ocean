@@ -45,6 +45,7 @@ Keep workload source and runtime configuration beside each Containerfile. Keep l
 | `scale-16` | Sixteen small nodes, mixed RAM and CPU profiles, placement, and worker drain |
 | `geo-4x3` | Four independent KVM farms with native WireGuard pairing, routed TLS and origin farm failure |
 | `geo-4x4` | Repeat integrated mesh and service failure checks with four additional enrolled nodes |
+| `geo-continuity` | Repeat the customer and mesh faults before and after first-boot enrollment on the same four-farm lab |
 | `farm-pairing` | Exercise authenticated farm pairs, allowed routes and path loss over native WireGuard with four local quorums |
 | `farm-routing` | Exercise BGP and BFD route failover and application traffic on both native WireGuard paths |
 | `geo-ingress` | Exercise both public HTTPS edges with fresh and cached DNS after one origin farm loses both WireGuard paths |
@@ -140,9 +141,13 @@ worker registration and gateway recovery. [Lab preparation](../../lab/README.md#
 `FED-05` uses the regional KVM quorums and their management operators
 to inspect the exact durable pair records and current path leases. It
 checks 12 routed directions and intercepts rejected pairing offers with
-a mismatched origin network or farm identity. The WAN fault cuts the
-first gateway's underlay in farm 1 and measures time to the first TLS
-response through the surviving BFD-selected route. The complete-farm
+a mismatched origin network or farm identity. The single-gateway fault
+powers off the current owner of the customer HTTPS address in farm 3.
+Clients with a fresh DNS lookup and the previously recorded address both
+have a ten-second recovery budget and must keep receiving responses once
+HTTPS returns. The test verifies local management and access from farm 4.
+The WAN fault cuts the first gateway's underlay in farm 1 and measures
+time to the first TLS response through the surviving BFD-selected route. The complete-farm
 fault powers off all guests in farm 1. Two separate customer networks
 request the same service from their respective HTTPS edges with fresh
 and cached DNS addresses. Probes start before shutdown and log errors
@@ -150,6 +155,14 @@ during shutdown. The recovery interval starts when the final guest
 stops. Surviving farm management, unreachable route
 installation, restored origin health and unchanged pair records have
 separate assertions. [Lab preparation](../../lab/README.md#integrated-kvm-mesh-and-origin-failover)
+
+`PROFILE-04` runs these checks on a single lab before and after expansion.
+Select `geo-continuity`, supply the running `geo-4x3` state and the agent
+package, and set the Go test timeout to at least 25 minutes. The enrollment
+stage checks membership, independent trust roots and management recovery
+for each farm. The second mesh run uses the existing pairing and gateway
+configuration. Both topology snapshots, fault measurements and durable
+pairing revisions are recorded in `evidence/geo-continuity.json`.
 
 ### Federated target placement
 

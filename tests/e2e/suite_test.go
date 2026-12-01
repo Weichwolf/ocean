@@ -295,8 +295,12 @@ func selectCases(t *testing.T, profile string, catalog []harness.Case, explicit 
 		available = func(c harness.Case) bool { return slices.Contains(small, c.ID) }
 	case "scale-16":
 		available = func(c harness.Case) bool { return c.ID == "LAB-02" }
-	case "geo-4x3", "geo-4x4":
-		available = func(c harness.Case) bool { return c.ID == "PROFILE-04" || c.ID == "PROFILE-06" || c.ID == "FED-05" }
+	case "geo-4x3":
+		available = func(c harness.Case) bool { return c.ID == "FED-05" }
+	case "geo-4x4":
+		available = func(c harness.Case) bool { return c.ID == "PROFILE-06" || c.ID == "FED-05" }
+	case "geo-continuity":
+		available = func(c harness.Case) bool { return c.ID == "PROFILE-04" }
 	case "farm-pairing":
 		available = func(c harness.Case) bool { return c.ID == "FED-01" }
 	case "farm-routing":

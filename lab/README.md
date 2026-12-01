@@ -219,16 +219,26 @@ OCEAN_E2E_PROFILE=geo-4x4 OCEAN_E2E_CASES=FED-05 OCEAN_E2E_GEO_STATE="$OCEAN_LAB
   go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
 ```
 
-Select `geo-4x3` to exercise the same probe before enrollment. Customer
-guests in farms 3 and 4 each use an HTTPS edge on their customer subnet.
-Each edge connects to healthy origins in farms 1 and 2 through the
-private fabric. The test first cuts the preferred WAN at farm 1 and
-checks the backup kernel route with a TLS request. It then powers off
-every guest in farm 1 and checks both customers with both fresh DNS and
-the addresses recorded before the fault. The investigator can compare
-initial and recovered services in `evidence/geo-kvm-mesh.json`. Public
-access-edge address recovery and physical site qualification are covered
-by the declared production profile. [Acceptance protocol](../tests/e2e/protocol.md#integrated-kvm-farm-mesh)
+Select `geo-4x3` to exercise the same probe before enrollment. Each customer
+subnet in farms 3 and 4 has two HTTPS gateway instances and two authoritative
+DNS servers. The DNS record points to a stable customer address that
+Keepalived moves to the surviving gateway. The HTTPS gateway connects to
+healthy origins in farms 1 and 2 through the private fabric. The test
+powers off the active gateway, cuts the preferred WAN at farm 1, then
+powers off every guest in farm 1. Customers use fresh DNS lookups and
+addresses recorded before the faults. Measurements are written to
+`evidence/geo-kvm-mesh.json`. [Acceptance protocol](../tests/e2e/protocol.md#integrated-kvm-farm-mesh)
+
+Run `PROFILE-04` from a fresh `geo-4x3` management deployment to qualify
+the two topologies in one run. It repeats the faults after adding the
+four enrolled workers and verifies that the same farm pair records and
+regional voting members survived the transition.
+
+```sh
+OCEAN_E2E_PROFILE=geo-continuity OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  OCEAN_E2E_PACKAGE="$OCEAN_AGENT_DEB" \
+  go test -timeout 25m -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
 
 ### Public HTTPS across farms
 

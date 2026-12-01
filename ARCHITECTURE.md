@@ -307,8 +307,10 @@ regional fault probe measures management recovery through a remaining local
 gateway. The network namespace probes exercise native WireGuard pairing,
 routed failover, and HTTPS edges that keep both DNS addresses usable after
 loss of an origin farm. The integrated KVM probe uses the actual regional
-quorums, WireGuard gateways, DNS and customer endpoints to exercise routed
-TLS through path loss and complete loss of an origin farm. Geo-scaling
+quorums, WireGuard gateways and redundant authoritative DNS. Within each
+access farm, the surviving gateway takes over the stable HTTPS address
+after losing one node. The probe exercises customer TLS through that
+handoff, WAN path loss and complete loss of an origin farm. Geo-scaling
 acceptance runs on the same topology. Physical rack provisioning
 adds a trusted hardware inventory, out-of-band management and unattended
 Debian installation to the demonstrated first-boot enrollment path. Physical
