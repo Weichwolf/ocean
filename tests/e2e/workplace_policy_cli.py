@@ -78,14 +78,15 @@ def inspect(cache, matrix, resource):
     return {"powerState": power}
 
 
-def release_server_core(cache, matrix, resource):
+def release_server_core(cache, matrix, request):
     scope = json.loads((cache / "scope.secret").read_text())
     cli = AzureCLI(scope, cache, register=False)
     contract = GroupContract(cli, load_matrix(matrix))
     call = commands(contract, matrix, "VM-01")
     routes = load_matrix(matrix, "WORKPLACE-74")
+    resource = request["resource"]
+    deadline = time.monotonic() + request["limitMilliseconds"]/1000
     call("vm-delete", vmId=contract.origin + resource["vm"])
-    deadline = time.monotonic() + 65
     while time.monotonic() < deadline:
         try:
             expect_arm_denial(contract, routes["workplace-cleanup-vm-get"], contract.origin + resource["vm"], "ResourceNotFound")

@@ -147,7 +147,7 @@ def file_fault(state, member, read, limit):
 
 def live_count(state, node):
     key = "/ocean/v1/regions/farm-1/hosts/live/" + node
-    snapshot = ssh(state, OPERATOR, etcdctl(f"get {key} --count-only --write-out=json", NODES.values()))
+    snapshot = ssh(state, OPERATOR, etcdctl(f"get {key} --write-out=json", NODES.values()), timeout=8)
     return json.loads(snapshot).get("count", 0)
 
 
@@ -235,7 +235,8 @@ def verify(state):
     desktops = json.loads((evidence / "workplace-desktop-placement.json").read_text())["desktops"]
     server = json.loads((evidence / "workplace-windows-core.json").read_text())
     employees = json.loads(ssh(state, OPERATOR, shlex.join(["cat", (state / "workplace-fixture").read_text().strip()])))["employees"]
-    thresholds = json.loads(POLICY.read_text())["recoveryMilliseconds"]
+    profile = json.loads(POLICY.read_text())
+    thresholds = profile["recoveryMilliseconds"]
     member = file_proof["member"]
     writer = next(peer for peer in scope["controllers"] if peer["writer"])
     account = next(item for item in scope["accounts"] if item["role"] == "support") | employees["support"]
@@ -277,8 +278,10 @@ def verify(state):
         for name, execute in faults.items():
             proof[name] = active_fault(protocols, execute, thresholds["concurrent"][name])
             print(f"{name} {json.dumps(proof[name])}", flush=True)
+        limit = profile["cleanupMilliseconds"]
+        release = {"resource": server, "limitMilliseconds": limit}
         released = json.loads(ssh(state, OPERATOR, shlex.join(operator + ["release-server-core"]),
-                                  json.dumps(server).encode(), timeout=90))
+                                  json.dumps(release).encode(), timeout=limit/1000+35))
         require(released["serverCoreFixtureReleased"], "the completed Server Core fixture still reserves failover capacity")
         proof["vmHost"] = active_fault(
             protocols, lambda: vm_fault(state, scope, desktops, member, employees, thresholds, inspect),
