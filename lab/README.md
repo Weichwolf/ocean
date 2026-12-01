@@ -47,6 +47,360 @@ overrides:
 
 The launcher checks requested memory for new guests against host `MemAvailable` and retains the memory headroom specified by `-reserve-mib`. The default is 2048 MiB. Record measured host headroom, CPU allocation, and disk use for acceptance runs. The lab provisions the guests, addresses, and network segments used by the protocol. Product readiness, quorum, join, and workload results come from the corresponding acceptance checks on a deployed ocean build.
 
+### Four-farm management and enrollment
+
+Start `geo-4x3` in a new private state directory. Deploy a regional
+management stack for each farm and supply the pinned etcd archive. Each
+deployment creates independent peer, client, and ingress trust roots, a
+three-voter quorum, and the farm's management address and DNS servers.
+
+```sh
+make deb-agent
+./bin/ocean-lab up -state "$OCEAN_LAB_STATE" -profile lab/profiles/geo-4x3.yaml -image "$OCEAN_LAB_IMAGE"
+for farm in 1 2 3 4; do
+  python3 -B lab/region.py --state "$OCEAN_LAB_STATE" --etcd-archive "$OCEAN_ETCD_ARCHIVE" --farm "$farm" || exit 1
+done
+OCEAN_E2E_PROFILE=geo-kvm-quorums OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  OCEAN_E2E_PACKAGE="$PWD/bin/ocean-agent_0.1.0~dev12_amd64.deb" \
+  go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+The acceptance probe approves the planned MAC and IPv4 of each fourth
+node before starting it. These four compute-only guests install the agent
+from their private NoCloud seeds and redeem distinct enrollment credentials
+against their respective regions. It records the original and expanded
+QEMU topologies, voter identities, and management recovery after an active
+gateway loses power. The lab ends with all 16 Ocean nodes available for the
+remaining geo integration checks. [Acceptance protocol](../tests/e2e/protocol.md#four-farm-kvm-quorums)
+
+## Farm federation over WireGuard
+
+Run one `ocean-federation` instance per gateway path. Each instance listens
+on its own WireGuard overlay address. Use independent underlays and keys
+for the two gateways, and limit WireGuard AllowedIPs to each peer's overlay
+address and approved routed prefixes. Configure routes to the overlay
+endpoints through their respective interfaces. Preserve the peer overlay
+source address for incoming federation sessions.
+[WireGuard cryptokey routing](https://www.wireguard.com/#cryptokey-routing)
+
+Provision a federation CA separately from ARM ingress and node enrollment.
+Give each gateway its own server and client keypair. Both gateway
+certificates for a farm include its discovery DNS name and the URI SAN
+`spiffe://ocean/farms/<farm-id>`. Publish both overlay addresses as A records
+under that DNS name. Use independent DNS readers for the two paths.
+
+Both gateway instances share the same policy and connect to their farm's
+existing regional etcd quorum. Use the same farm ID as the regional
+control plane. Their `path` and listener address select different
+entries in `localPaths`. The following example is the first gateway for
+farm 1 with one approved peer.
+
+```json
+{
+  "listenAddress": "10.245.1.1:9443",
+  "tls": {
+    "certificateFile": "/etc/ocean/federation-a.pem",
+    "keyFile": "/etc/ocean/federation-a.key",
+    "clientCAFile": "/etc/ocean/federation-ca.pem"
+  },
+  "path": "wan-a",
+  "dnsServers": ["10.231.1.90:53", "10.231.1.91:53"],
+  "policy": {
+    "farm": "farm-1",
+    "dnsName": "farm-1.ocean.example.net",
+    "exports": ["10.246.1.0/24"],
+    "localPaths": {"wan-a": "10.245.1.1:9443", "wan-b": "10.245.2.1:9443"},
+    "peers": {
+      "farm-2": {
+        "dnsName": "farm-2.ocean.example.net",
+        "imports": ["10.246.2.0/24"],
+        "paths": {"wan-a": "10.245.1.2:9443", "wan-b": "10.245.2.2:9443"}
+      }
+    }
+  },
+  "etcd": {
+    "endpoints": ["https://10.231.1.11:2379", "https://10.231.1.12:2379", "https://10.231.1.13:2379"],
+    "caFile": "/etc/ocean/storage-ca.pem",
+    "certificateFile": "/etc/ocean/federation-etcd.pem",
+    "keyFile": "/etc/ocean/federation-etcd.key"
+  }
+}
+```
+
+After `make build`, run `bin/ocean-federation -config /etc/ocean/federation.json`
+on each gateway once its local WireGuard address and the local regional store
+exist. Set the reciprocal peer policy at the other farm. A successful
+exchange validates the DNS answer, certificate identity, path addresses, and
+matching import and export prefixes before storing the farm pair. A
+failure stops renewal of the affected path's 15-second lease. Local
+readiness and the durable farm pair survive a WAN partition. Operators
+can inspect `/ocean/v1/regions/<farm-id>/federation/pairs/` and
+`/ocean/v1/regions/<farm-id>/federation/paths/` in local etcd.
+
+Run `FED-01` with the `farm-pairing` acceptance profile. It exercises
+native WireGuard, live DNS and four independent etcd quorums in an
+isolated Linux network. The KVM and physical geo profiles cover service
+ingress, workload placement, recovery, and autoscaling.
+[Federation probe protocol](../tests/e2e/protocol.md#farm-pairing)
+
+### Routed fabric and gateway failover
+
+Use BIRD 2 for the regional fabric router and both WireGuard gateways.
+Connect the gateways and fabric routers to a dedicated transit LAN.
+Enable IPv4 forwarding on each router and gateway. Keep management and
+storage interfaces outside that transit LAN. On each gateway, keep the
+WireGuard peer's overlay host route and exact AllowedIPs. Let BIRD own
+the imported workload routes in the Linux routing table.
+Permit BGP and BFD on the authorized routing links. Use loose reverse-path
+validation where the two farms prefer different return paths.
+
+Create a routing JSON file with the federation `policy` from the prior
+example as its `policy` member. Add these fields for the first farm.
+Each connected farm and fabric requires a distinct private AS number.
+List one or two fabric routers. Each listed router must have a connected
+path to the exported workload network on the specified export interface.
+
+```json
+{
+  "farmAS": 64513,
+  "peerAS": {"farm-2": 64514},
+  "fabricAS": 64701,
+  "fabricNetwork": "10.247.1.0/24",
+  "fabricLink": "fabric0",
+  "exportLinks": ["work0"],
+  "routers": ["10.247.1.20", "10.247.1.21"],
+  "preferredPath": "wan-a",
+  "gateways": {
+    "wan-a": {"fabricAddress": "10.247.1.11", "wireGuardLink": "mesh0"},
+    "wan-b": {"fabricAddress": "10.247.1.12", "wireGuardLink": "mesh0"}
+  }
+}
+```
+
+Render and validate a BIRD configuration for each host before enabling
+its BIRD service. Select `-path wan-b` on the second gateway and the
+appropriate `-router` address on each fabric router.
+
+```sh
+bin/ocean-federation-routes -config /etc/ocean/routing.json -path wan-a > gateway.conf
+bin/ocean-federation-routes -config /etc/ocean/routing.json -router 10.247.1.20 > fabric.conf
+bird -p -c gateway.conf
+bird -p -c fabric.conf
+```
+
+The gateways exchange exact approved prefixes only with their configured
+peer over WireGuard. The fabric router prefers the first path and switches
+to the available backup on withdrawal. BFD probes the routing sessions
+independently of the federation service's mTLS pairing leases. An
+unavailable peer prefix receives an unreachable route, which prevents
+the host default route from capturing that traffic. Workload clients
+keep using their local LAN gateway. Provide a redundant LAN first hop
+when deploying redundant fabric routers.
+[BIRD 2 BGP and BFD guide](https://bird.nic.cz/doc/bird-2.17.2.html)
+
+The `farm-routing` acceptance profile runs these generated configurations
+on real WireGuard interfaces. It verifies the selected kernel next hop
+and HTTP responses from separate workload namespaces.
+[Routing acceptance protocol](../tests/e2e/protocol.md#farm-routing)
+
+### Integrated KVM mesh and origin failover
+
+Deploy the four independent regional stacks in `geo-4x3` or complete the
+first-boot expansion to `geo-4x4`. Run `FED-05` on the prepared topology.
+This probe installs Debian BIRD, WireGuard and nftables on the dedicated
+lab guests. The two gateways in each farm use the separate VDE WANs. A
+disposable BGP fabric carries workload routes between those gateways and
+the farm's third node. Gateway forwarding over WireGuard is limited to
+the configured private workload prefixes. Probe DNS discovery and peer
+authentication use a dedicated zone and certificates.
+
+```sh
+OCEAN_E2E_PROFILE=geo-4x4 OCEAN_E2E_CASES=FED-05 OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+Select `geo-4x3` to exercise the same probe before enrollment. Each customer
+subnet in farms 3 and 4 has two HTTPS gateway instances and two authoritative
+DNS servers. The DNS record points to a stable customer address that
+Keepalived moves to the surviving gateway. The HTTPS gateway connects to
+healthy origins in farms 1 and 2 through the private fabric. The test
+powers off the active gateway, cuts the preferred WAN at farm 1, then
+powers off every guest in farm 1. Customers use fresh DNS lookups and
+addresses recorded before the faults. Measurements are written to
+`evidence/geo-kvm-mesh.json`. [Acceptance protocol](../tests/e2e/protocol.md#integrated-kvm-farm-mesh)
+
+Run `PROFILE-04` from a fresh `geo-4x3` management deployment to qualify
+the two topologies in one run. It repeats the faults after adding the
+four enrolled workers and verifies that the same farm pair records and
+regional voting members survived the transition.
+
+```sh
+OCEAN_E2E_PROFILE=geo-continuity OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  OCEAN_E2E_PACKAGE="$OCEAN_AGENT_DEB" \
+  go test -timeout 25m -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+### Public HTTPS across farms
+
+Place public HTTPS edges in two access failure domains, each with a stable
+address and routed access to the service's approved origin farms. Deploy the
+edges independently of the origins. Publish both edge addresses through
+redundant authoritative DNS. Each edge can serve through every configured
+origin, so a cached address remains usable through an origin farm outage.
+
+Create a JSON configuration for each edge. Copy `policy` from the routing
+configuration of its access farm. List one origin address and its trust
+bundle per approved origin farm. The fleet operator controls this map, the
+edge private key, and the origin trust bundles. Each origin serves TLS for
+the same public hostname with a TLS key of its own and returns HTTP 200 from
+its configured readiness path when it can serve the workload.
+
+```sh
+jq '.policy as $policy | {
+  policy: $policy,
+  listen: "192.0.2.13:443",
+  sourceIPv4: "10.246.3.101",
+  hostname: "app.example.net",
+  certificateFile: "/etc/ocean/tls/app-edge.pem",
+  healthPath: "/readyz",
+  origins: {
+    "farm-1": {address: "10.246.1.100:9443", caFile: "/etc/ocean/tls/farm-1-ca.pem"},
+    "farm-2": {address: "10.246.2.100:9443", caFile: "/etc/ocean/tls/farm-2-ca.pem"}
+  }
+}' /etc/ocean/routing.json > /etc/ocean/geo-ingress.json
+
+bin/ocean-geo-ingress -config /etc/ocean/geo-ingress.json > geo-ingress.cfg
+haproxy -c -f geo-ingress.cfg
+```
+
+Run the validated configuration under an independently supervised HAProxy
+service at each edge. Run the renderer and HAProxy as a dedicated service
+user that owns the private PEM bundle with mode `0600`. Grant HAProxy
+`CAP_NET_BIND_SERVICE` when binding port 443. Match the routed private path
+MTU to the smallest tunnel along the path. Set `sourceIPv4` when the edge
+requires an explicit private origin connection address. The renderer
+checks that address and each origin address against its approved prefix.
+HAProxy verifies origin TLS and DNS names, selects
+origins using application health checks, and retries failed connection
+establishment. Applications govern retry semantics after a request is
+delivered. Workloads backing both edges need their own replication and
+writer ownership policy. The `geo-ingress` profile measures a new HTTPS
+connection after origin farm loss for each cached and fresh DNS address.
+Recovery of a cached address after loss of its edge requires address failover
+at the public routing layer. [Acceptance protocol](../tests/e2e/protocol.md#geo-https-ingress) · [HAProxy configuration reference](https://docs.haproxy.org/3.0/configuration.html)
+
+### Federated target admission
+
+On both target gateways, configure identical `placementGrants`. Each
+grant maps one approved home farm, tenant and subscription to a local
+tenant, subscription, resource group and delegated container subnet.
+Its `prefix` must be covered by a target export. Set `limit` to the
+number of slots the home subscription may reserve on this target. The
+`container` template specifies a digest-pinned image, its single port,
+its CPU and memory requests, and an optional command chosen by the target
+operator. Install the local workload scheduler and qualify the delegated
+subnet before enabling a grant. The catalogue is bound to the target
+quorum. An updated configuration may add grants and must retain every
+installed entry unchanged.
+
+The home authority uses the peer mTLS endpoint
+`/ocean/federation/v1/placements/<home-farm>/<32-hex-allocation-id>`.
+`PUT` accepts the grant name, home tenant and subscription, a positive
+generation and an intent of `Standby`, `Active` or `Retire`. `GET`
+returns the current intent generation and provisioning state. The
+target accepts a retry of the same intent and rejects stale generations
+or changes of grant. A standby reserves host capacity and tenant quota
+without serving traffic. Activation uses the same regional allocation
+and publishes its private endpoint after the worker reports readiness.
+Retirement returns quota after workload removal and retains a terminal
+record to reject delayed activation requests. A loss of both authority
+leases holds existing workloads and quota until federation recovers.
+[Target placement protocol](../tests/e2e/protocol.md#federated-target-placement)
+
+### Home-farm geo replica sets
+
+Enable `region.geoReplicaSets` on the home ARM replicas. The tenant
+creates `Ocean.Compute/geoReplicaSets` with API version `2026-11-01`.
+Use the home farm for `location` and name two to four paired target
+farms with their grants in `properties.targets`. The `replicas` and
+`standby` fields define the fixed distribution and reserved capacity.
+The target configuration maps each grant to the home subscription and
+qualifies its approved runtime template and private subnet. Tenant
+ARM permissions apply at the home resource group.
+
+```json
+{
+  "location": "farm-1",
+  "properties": {
+    "targets": [
+      {"farm": "farm-3", "grant": "geo-web", "replicas": 1, "standby": 1},
+      {"farm": "farm-4", "grant": "geo-web", "replicas": 1, "standby": 1}
+    ]
+  }
+}
+```
+
+The controller reserves all slots before promotion. A fixed distribution
+update can rebalance active and standby slots within the admitted capacity.
+Promotions must take effect before any corresponding demotions. The home
+quorum stores the intents, and both gateways deliver them with the same
+allocation IDs and generations. Fresh target observations are required
+before changing placements. Deletion waits for confirmed retirement in
+every target. The public provider and the local test matrix exercise the
+fixed profile. [Home-farm ARM protocol](../tests/e2e/protocol.md#geo-replica-sets-through-arm)
+
+### Geo autoscaling
+
+Add `properties.cpu` to enable CPU-driven scaling on the same ARM resource.
+Set `failoverReserve` on every target in this mode. The target's `replicas`
+count is its minimum and the peak live count is `replicas + standby -
+failoverReserve`. At least one standby must remain reserved per target.
+The policy requires at least one additional slot available for scaling.
+
+```json
+{
+  "location": "farm-1",
+  "properties": {
+    "targets": [
+      {"farm": "farm-3", "grant": "geo-auto", "replicas": 1, "standby": 2, "failoverReserve": 1},
+      {"farm": "farm-4", "grant": "geo-auto", "replicas": 1, "standby": 2, "failoverReserve": 1}
+    ],
+    "cpu": {"scaleOutAbove": 40, "scaleInBelow": 15, "windowSeconds": 10, "cooldownSeconds": 12}
+  }
+}
+```
+
+Install the telemetry store in each target farm and enable runtime samples
+on the enrolled workers. A target summarizes CPU as a percentage of the
+reserved CPU for its own active allocation. The home controller requires
+fresh samples from every active allocation and fresh authoritative placement
+observations before changing a slot. It applies the thresholds to the mean
+of those replica percentages and observes the cooldown between changes.
+The ARM response reports `scalingMode`, `desiredReplicas`, `readyReplicas`
+and `reservedStandbys`. [Geo autoscaling protocol](../tests/e2e/protocol.md#geo-autoscaling)
+
+### Geo writer authority
+
+Deploy `ocean-geo-recovery` replicas with one dedicated etcd cluster and a
+store CA used by that cluster. Place the voters across separate virtual
+failure domains on a coordination path that remains reachable when the
+writer farm is down. Configure `listenAddress`, the `tls` listener and its
+dedicated client CA, and the voter HTTPS `etcd.endpoints` with their CA and
+client certificate files. Grant only the authority service access to its
+etcd keys.
+
+Use the `spiffe://ocean/geo-recovery/admin` identity to enroll a scoped
+volume and its allowed farms on `/ocean/recovery/v1/tenants/{tenant}/subscriptions/{subscription}/volumes/{volume}`.
+Each farm has distinct Ed25519 fencing and checkpoint keys. An approved
+farm can read the epoch using its `spiffe://ocean/farms/{farm}` identity.
+The replacement farm submits the signed request to `/transfer` on that
+resource. The fence binds the old assignment and epoch to a persistent
+power interlock. The checkpoint binds both assignments to the identified
+encrypted snapshot, its digest and capture time. Both farms sign the
+checkpoint bytes. Consumers use the committed epoch as their authorization
+input and must still verify the staged data and enforce the writer grant.
+[Authority acceptance protocol](../tests/e2e/protocol.md#geo-writer-authority)
+
 ## Regional management stack
 
 Build the binaries and start a fresh `single-farm-3` lab as shown above. Obtain the [etcd v3.6.17 Linux AMD64 archive](https://github.com/etcd-io/etcd/releases/tag/v3.6.17). The deploy script checks its SHA-256 before installing the binaries. Run the deploy and fault checks locally on the Debian host.

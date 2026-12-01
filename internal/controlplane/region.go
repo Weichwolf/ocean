@@ -55,6 +55,7 @@ type regionConfig struct {
 	FunctionRegistry    string                     `json:"functionRegistry,omitempty"`
 	FunctionSCMDomain   string                     `json:"functionScmDomain,omitempty"`
 	FunctionSlots       bool                       `json:"functionSlots,omitempty"`
+	GeoReplicaSets      bool                       `json:"geoReplicaSets,omitempty"`
 	ManagedDirectories  *enrollment.Capacity       `json:"managedDirectories,omitempty"`
 	DirectoryFenceKey   string                     `json:"directoryFencePublicKeyFile,omitempty"`
 }
@@ -147,8 +148,12 @@ func Load(path string) (config.Server, service.Hooks, error) {
 		}
 		if cfg.Region.OperationController == nil || *cfg.Region.OperationController {
 			hooks.Reconcile = func(ctx context.Context, logger *slog.Logger) {
+				if cfg.Region.GeoReplicaSets {
+					go region.reconcileGeoReplicaSets(ctx, logger)
+				}
 				if region.workloads != nil {
 					go region.reconcileReplicaSets(ctx, logger)
+					go region.reconcileFederatedPlacements(ctx, logger)
 				}
 				if cfg.Region.FunctionSCMDomain != "" {
 					go region.reconcileFunctionPackageStages(ctx, logger)
@@ -190,6 +195,9 @@ func Load(path string) (config.Server, service.Hooks, error) {
 				if region.workloads != nil {
 					resources.Containers = region
 					resources.ReplicaSets = region
+				}
+				if cfg.Region.GeoReplicaSets {
+					resources.GeoReplicaSets = region
 				}
 				if region.storage != nil {
 					resources.Storage = region

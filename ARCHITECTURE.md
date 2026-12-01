@@ -272,23 +272,56 @@ after the worker confirms removal. [IPsec lab and acceptance](lab/README.md#regi
 
 ## Federation and physical deployment
 
-The planned federation profile keeps management, identity and storage quorums
-local to each farm. Redundant WireGuard paths between gateway pairs provide
-inter-farm transport. After a path becomes reachable, pre-authorized farms
-discover each other, authenticate with mTLS and reconcile durable pairings.
-Cross-farm placement follows tenant authorization. Stateful takeover requires
-an acceptable recovery point and confirmed fencing before ownership moves.
+The federation service uses each farm's local management quorum. Two
+WireGuard paths on separate gateways carry the federation traffic. Each
+gateway resolves the approved peer's DNS name, dials its authorized address
+on that path, and verifies the peer's farm identity over mutual TLS. Both
+farms record the same pair identifier and the approved prefixes. Expiring
+path leases track current reachability while the pairing survives WAN loss.
+[Farm federation configuration](lab/README.md#farm-federation-over-wireguard)
 
-The lab has topology definitions for four farms of three nodes and for adding
-a fourth node to each farm. Those topologies support future mesh, pairing,
-whole-farm outage and geo-scaling acceptance. Physical rack provisioning
+The routed fabric uses BIRD with BGP and BFD. Gateway and fabric
+configurations share the federation prefix policy. The LAN routers select
+the preferred live WireGuard gateway per prefix. WireGuard authenticates
+the transport and restricts routed prefixes. BFD withdraws failed
+reachability, and the fabric uses the surviving path without moving the
+workload address. [Routed fabric configuration](lab/README.md#routed-fabric-and-gateway-failover)
+
+The stateless target admission path binds a home subscription to a
+locally approved template, subnet and replica limit. Both gateways use
+the same regional quota transaction. The workload controller holds one
+regional reservation across standby and activation and defers changes
+while the home authority is unreachable. The home ARM scheduler
+coordinates active and standby slots through durable intents on
+both mesh gateways. It requires fresh target observations before moving
+past reservations or finishing retirement. Geo autoscaling uses recent
+cgroup CPU observations from every active allocation and changes one
+slot at a time. The home farm preserves per-target minimums, quota and
+reserved failover capacity. Missing metrics suspend scaling and loss of
+target authority suspends placement changes. The geo writer authority uses
+a separate quorum and commits an ownership epoch together with its evidence.
+It requires a persistent power interlock for the previous writer, an
+authorized replacement and a recovery point confirmed by both farms within
+the volume's data-loss budget. A minority cannot transfer ownership.
+
+The KVM lab runs four separate three-voter regional quorums and adds a
+compute-only node per farm through first-boot certificate enrollment. The
+regional fault probe measures management recovery through a remaining local
+gateway. The network namespace probes exercise native WireGuard pairing,
+routed failover, and HTTPS edges that keep both DNS addresses usable after
+loss of an origin farm. The integrated KVM probe uses the actual regional
+quorums, WireGuard gateways and redundant authoritative DNS. Within each
+access farm, the surviving gateway takes over the stable HTTPS address
+after losing one node. The probe exercises customer TLS through that
+handoff, WAN path loss and complete loss of an origin farm. Geo-scaling
+acceptance runs on the same topology. Rack provisioning
 adds a trusted hardware inventory, out-of-band management and unattended
-Debian installation to the demonstrated first-boot enrollment path. Physical
-qualification also covers fencing, independent infrastructure failure
-domains and measured performance under load. IPsec compatibility, Functions
+Debian installation to the demonstrated first-boot enrollment path. The
+development lab models separate infrastructure failure domains and measures
+recovery and performance under a declared load. IPsec compatibility, Functions
 ZIP deployment and slots, and monetary Cost Management have separate
 conditional gates.
-See the [objective](objective.md) and the production and conditional gates in
+See the [objective](objective.md) and the development acceptance gates in
 the [acceptance matrix](acceptance.tsv).
 
 ## Implementation map
