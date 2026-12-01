@@ -184,4 +184,4 @@ def verify_recovery(state, share, volume, invoke, archive):
             if mounted_copy in images:
                 command(state, ["rbd", "snap", "purge", f"{POOL}/{mounted_copy}"])
                 command(state, ["rbd", "rm", f"{POOL}/{mounted_copy}"])
-            ssh(state, RECOVERY, f"sudo find {namespace} -xdev -type f \\( -name '*.key' -o -name '*.secret' \\) -delete")
+        ssh(state, RECOVERY, f"sudo rm -rf --one-file-system -- {namespace}")

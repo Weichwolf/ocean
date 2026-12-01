@@ -3127,8 +3127,9 @@ under concurrent load. The preparer installs the pinned Azure CLI on the
 operator guest and configures the regional management stack, Keycloak,
 PostgreSQL, Ceph, Application Gateway, OCI Function registry, and independent
 telemetry store. It uses the existing approval and enrollment flow for
-the compute workers and ingress hosts. A local registry port can be
-assigned with `--registry-port`.
+the compute workers and ingress hosts. It expands the management and
+recovery boot disks to 8 GiB before installing the lab services. Assign
+a local registry port with `--registry-port`.
 
 ```sh
 make build deb-agent
