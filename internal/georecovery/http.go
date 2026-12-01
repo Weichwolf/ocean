@@ -19,7 +19,45 @@ func (a Authority) Handler() http.Handler {
 	mux.HandleFunc("GET "+volumePath, a.serveVolume)
 	mux.HandleFunc("PUT "+volumePath, a.serveVolume)
 	mux.HandleFunc("POST "+volumePath+"/transfer", a.serveVolume)
+	mux.HandleFunc("GET "+volumePath+"/targets/{target}", a.serveReplication)
 	return mux
+}
+
+type replicationTrust struct {
+	State     State  `json:"state"`
+	SourceKey []byte `json:"sourceCheckpointPublicKey"`
+	TargetKey []byte `json:"targetCheckpointPublicKey"`
+}
+
+func (a Authority) serveReplication(w http.ResponseWriter, r *http.Request) {
+	farm, _ := recoveryIdentity(r)
+	if farm == "" {
+		writeError(w, ErrTarget)
+		return
+	}
+	target := r.PathValue("target")
+	if r.URL.RawQuery != "" || !storage.ValidID(target) {
+		writeError(w, ErrInvalid)
+		return
+	}
+	volume := Volume{Tenant: r.PathValue("tenant"), Subscription: r.PathValue("subscription"), ID: r.PathValue("volume")}
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+	current, _, err := a.read(ctx, volume)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	source := current.State.Writer.Farm
+	replacement, approved := current.Policy.Farms[target]
+	if !approved || target == source || (farm != source && farm != target) {
+		writeError(w, ErrTarget)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(replicationTrust{State: current.State,
+		SourceKey: current.Policy.Farms[source].CheckpointKey, TargetKey: replacement.CheckpointKey})
 }
 
 func recoveryIdentity(r *http.Request) (farm string, admin bool) {

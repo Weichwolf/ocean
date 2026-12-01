@@ -401,6 +401,44 @@ checkpoint bytes. Consumers use the committed epoch as their authorization
 input and must still verify the staged data and enforce the writer grant.
 [Authority acceptance protocol](../tests/e2e/protocol.md#geo-writer-authority)
 
+### Encrypted recovery checkpoints
+
+Build `ocean-geo-checkpoint` with `make build` and run it in each farm
+with its mTLS identity, its enrolled checkpoint signing key, and its own
+Ceph credentials. The configuration holds `writer` (farm, host, placement,
+and generation), `authority` (`origin`, `caFile`, `certificateFile`, and
+`keyFile`), `storage` (`pool`, `client`, `cephConfig`, `keyring`, and
+`mountRoot`), and `signingKeyFile` (an owner-only Ed25519 PKCS#8 PEM file).
+Use separate Ceph pools and restrict the Ceph identity to its assigned pool.
+
+Coordinate the application flush before capturing its LUKS2 RBD volume.
+The capture request holds `volume` (tenant, subscription, and volume IDs),
+`replacement` (the target writer assignment), a fresh `snapshotId`, and
+a fresh target `imageId`. Set up a private working directory on each farm.
+The source refuses to overwrite an existing export.
+
+```sh
+umask 077
+ocean-geo-checkpoint -mode capture -config source.json -record request.json -data encrypted.raw > source-receipt.json
+```
+
+Transfer the ciphertext and its signed receipt to the target over an
+authenticated channel. Use the enrolled replacement assignment in its config.
+
+```sh
+umask 077
+ocean-geo-checkpoint -mode stage -config target.json -record source-receipt.json -data encrypted.raw > staged-receipt.json
+```
+
+Staging checks the source signature, writer epoch, LUKS2 header, and
+SHA-256 digest. It publishes the image after reading back and verifying the
+immutable target snapshot. Replaying the same request verifies the existing
+snapshot and returns the same receipt. Preserve the staged snapshot until
+ownership transfer resolves. A staged receipt is evidence for a later
+fenced ownership transfer. The staging operation keeps the writer epoch
+unchanged and requires only ciphertext, farm credentials, and signing keys.
+[Checkpoint acceptance protocol](../tests/e2e/protocol.md#encrypted-geo-checkpoints)
+
 ## Regional management stack
 
 Build the binaries and start a fresh `single-farm-3` lab as shown above. Obtain the [etcd v3.6.17 Linux AMD64 archive](https://github.com/etcd-io/etcd/releases/tag/v3.6.17). The deploy script checks its SHA-256 before installing the binaries. Run the deploy and fault checks locally on the Debian host.

@@ -225,6 +225,33 @@ two eligible farms submit competing transfers and exactly one succeeds.
 A replay returns the same epoch and the recovered voter observes the same
 writer. `PROFILE-05` covers the recovered encrypted workload and client I/O.
 
+### Encrypted geo checkpoints
+
+Run `FED-09` with three active authority voters on the `geo-4x4` WAN and
+two separate, disposable KVM lab states. Prepare each Ceph cluster with
+`lab/storage.py`. Use `farm-1-node-05` as the source client and
+`farm-1-node-07` as the target client in their respective states. Both
+clients need Ceph tools, `cryptsetup-bin`, and `e2fsprogs`. The witness
+guests `farm-2-node-01`, `farm-3-node-01`, and `farm-4-node-01` need the
+region etcd binaries. Build the Ocean binaries before running the probe.
+
+```sh
+OCEAN_E2E_PROFILE=geo-checkpoint OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  OCEAN_E2E_GEO_SOURCE_STORAGE="$SOURCE_STORAGE_STATE" \
+  OCEAN_E2E_GEO_TARGET_STORAGE="$TARGET_STORAGE_STATE" \
+  go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+The probe uses an SSH TCP relay for access from the isolated storage labs
+to the mTLS authority. It flushes a random ext4 record, verifies that an
+unapproved target and altered ciphertext are rejected, and stages the
+native RBD snapshot with the tenant key withheld. A read-only ext4 mount
+using the tenant key must recover the record. The witness must still
+report the original writer epoch. The JSON evidence records the Ceph
+cluster IDs and ciphertext digest. The TSV records size and capture,
+transfer, and staging times. The separate `PROFILE-05` scenario covers
+writer failover and client I/O.
+
 ### Geo autoscaling
 
 Run `PROFILE-06` on the paired `geo-4x4` KVM topology with the home ARM and

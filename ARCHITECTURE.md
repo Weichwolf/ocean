@@ -303,6 +303,10 @@ a separate quorum and commits an ownership epoch together with its evidence.
 It requires a persistent power interlock for the previous writer, an
 authorized replacement and a recovery point confirmed by both farms within
 the volume's data-loss budget. A minority cannot transfer ownership.
+The source exports a flushed LUKS2 RBD snapshot as ciphertext. The target
+verifies the signed digest against the received bytes and its own persisted
+Ceph snapshot before issuing a countersigned receipt. Checkpoint staging
+uses farm credentials and leaves the writer epoch unchanged.
 
 The KVM lab runs four separate three-voter regional quorums and adds a
 compute-only node per farm through first-boot certificate enrollment. The
