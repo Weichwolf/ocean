@@ -211,9 +211,10 @@ class StorageGuest:
 
 
 class RecordService:
-    def __init__(self, guest, observer):
+    def __init__(self, guest, observer, observer_address=""):
         self.guest = guest
         self.observer = observer
+        self.observer_address = observer_address
         self.unit = "geo-record-" + guest.scratch.rsplit("-", 1)[-1]
         self.port = 18000 + secrets.randbelow(12000)
         links = json.loads(guest.run("ip", "-4", "-j", "addr", "show", "dev", "work0"))
@@ -226,15 +227,17 @@ class RecordService:
     def stop(self):
         self.guest.run("sudo", "systemctl", "stop", self.unit, check=False, timeout=10)
 
-    def request(self, value=None):
+    def request(self, value=None, *, local_observer=None):
         command = ["curl", "--noproxy", "*", "--fail", "--silent", "--show-error", "--max-time", "2",
                    f"http://{self.address}:{self.port}/record"]
+        if self.observer_address and not local_observer:
+            command.extend(["--interface", self.observer_address])
         if value is not None:
             command.extend(["-X", "PUT", "--data-binary", "@-"])
-        return ssh(self.guest.state, self.observer, shlex.join(command), value, timeout=5)
+        return ssh(self.guest.state, local_observer or self.observer, shlex.join(command), value, timeout=5)
 
 
-def recover(authority, directory, source, target, profile, resource, checkpoint, point, current, fence_key, marker):
+def recover(authority, directory, source, target, profile, resource, checkpoint, point, current, fence_key, marker, site=None):
     destination = point["replacement"]
     activation = {"volume": point["volume"], "writerEpoch": 2,
                   "uid": int(target.run("id", "-u", "ocean")), "gid": int(target.run("id", "-g", "ocean"))}
@@ -244,8 +247,8 @@ def recover(authority, directory, source, target, profile, resource, checkpoint,
     request = {"writerEpoch": current["writerEpoch"], "replacement": destination, "fence": {}, "checkpoint": checkpoint}
     authority.expect(2, 2, "POST", resource + "/transfer", 403, encode(request))
     authority.expect(4, 2, "POST", resource + "/transfer", 403, encode({**request, "replacement": writer(4)}))
-    source_service = RecordService(source, "farm-1-node-06")
-    target_service = RecordService(target, "farm-1-node-08")
+    source_service, target_service = site.record_services(source, target) if site else (
+        RecordService(source, "farm-1-node-06"), RecordService(target, "farm-1-node-08"))
     image = point["volume"]["volumeId"]
     source.filesystem("serve", image)
     armed = False
@@ -254,9 +257,18 @@ def recover(authority, directory, source, target, profile, resource, checkpoint,
     try:
         source_service.start(source.scratch + "/mount")
         require(eventually(source_service.request, 15) == marker.encode(), "the origin did not serve the checkpointed record")
+        if site:
+            site.partition()
+            site.require_live_origin(source_service, marker)
+            still_denied = target.checkpoint("activate", check=False)
+            require(still_denied.returncode and b"HTTP 403" in still_denied.stderr,
+                    "a WAN partition conferred an early writable mount")
+            require(authority.expect(2, 3, "GET", resource, 200) == current, "the partition changed the writer")
         started = time.monotonic()
         armed = True
         observed = json.loads(run([LAB, "interlock", "-state", source.state, "-id", interlock, source.node]))
+        if site:
+            site.power_off(source.node)
         unchanged = json.loads(run([LAB, "status", "-state", source.state]))
         require(any(item["guest"]["name"] == source.node and not item["running"] and
                     item["powerInterlock"]["id"] == interlock for item in unchanged), "the origin was not persistently fenced")
@@ -295,11 +307,16 @@ def recover(authority, directory, source, target, profile, resource, checkpoint,
         require(target.filesystem("read", f"{point['imageId']}@{point['snapshotId']}") == marker.encode(),
                 "replacement writes changed the original immutable snapshot")
         require(authority.expect(2, 4, "GET", resource, 200) == committed, "a separate witness reports a different writer")
-        return {"writerEpoch": 2, "interlockRetained": True, "originRestartRejected": True, "unfencedTransferRejected": True,
+        evidence = {"writerEpoch": 2, "interlockRetained": True, "originRestartRejected": True, "unfencedTransferRejected": True,
                 "otherHostCertificateRejected": True,
                 "unapprovedTransferRejected": True, "writePreservedAcrossRemount": True, "snapshotStayedImmutable": True,
                 "writerRecoveryMilliseconds": recovery_ms, "checkpointAgeMilliseconds": lag_ms,
                 "writerRecoveryLimitMilliseconds": RECOVERY_LIMIT_MS, "maxDataLossSeconds": DATA_LOSS_LIMIT_SECONDS}
+        if site:
+            evidence["siteFailure"] = site.evidence()
+            evidence["isolatedWriterServedLocally"] = True
+            evidence["partitionDuringActivationRejected"] = True
+        return evidence
     finally:
         try:
             target_service.stop()
@@ -309,7 +326,10 @@ def recover(authority, directory, source, target, profile, resource, checkpoint,
         finally:
             if armed:
                 run([LAB, "release-interlock", "-state", source.state, "-id", interlock, source.node])
-                run([LAB, "up", "-state", source.state, "-profile", profile, "-only", source.node])
+                if site:
+                    site.restore(source.node)
+                else:
+                    run([LAB, "up", "-state", source.state, "-profile", profile, "-only", source.node])
                 eventually(lambda: source.run("sudo", "true", timeout=5), 55)
                 eventually(source.clean_storage, 100)
             source_service.stop()
@@ -328,7 +348,17 @@ def enroll(authority, directory, resource, initial):
     return keys, fences[1], authority.expect(2, 2, "PUT", resource, 200, policy, "admin")
 
 
-def exercise(authority, directory, source, target, origin, source_image, target_image, snapshot, source_profile=None):
+def transfer_on_host(directory, source, target, digest):
+    with tempfile.TemporaryFile(dir=directory) as raw:
+        subprocess.run(source.command("sudo", "cat", source.scratch + "/encrypted.raw"), stdout=raw, check=True, timeout=120)
+        raw.seek(0)
+        require(hashlib.file_digest(raw, "sha256").hexdigest() == digest, "source digest did not match the exported bytes")
+        raw.seek(0)
+        subprocess.run(target.command("sudo", "install", "-m", "0600", "/dev/stdin", target.scratch + "/encrypted.raw"),
+                       stdin=raw, check=True, timeout=120)
+
+
+def exercise(authority, directory, source, target, origin, source_image, target_image, snapshot, source_profile=None, site=None):
     source_fsid = source.run("sudo", "ceph", "fsid").decode().strip()
     target_fsid = target.run("sudo", "ceph", "fsid").decode().strip()
     require(source_fsid and target_fsid and source_fsid != target_fsid, "checkpoint requires two independent Ceph clusters")
@@ -346,7 +376,7 @@ def exercise(authority, directory, source, target, origin, source_image, target_
     request = {"volume": volume, "replacement": target_writer, "imageId": target_image, "snapshotId": snapshot}
     source.record(encode({**request, "replacement": writer(4)}))
     denied = source.checkpoint("capture", check=False)
-    require(denied.returncode and b"403" in denied.stderr, "an unenrolled replacement was not rejected")
+    require(denied.returncode and b"403" in denied.stderr, f"an unenrolled replacement was not rejected: {denied.stderr.decode()}")
 
     source.record(encode(request))
     started = time.monotonic()
@@ -356,13 +386,10 @@ def exercise(authority, directory, source, target, origin, source_image, target_
     attestation = json.loads(base64.b64decode(signed["attestation"]))
     require(attestation["encryptedBytes"] == 128 << 20, "source worker reported an incorrect snapshot size")
     started = time.monotonic()
-    with tempfile.TemporaryFile(dir=directory) as raw:
-        subprocess.run(source.command("sudo", "cat", source.scratch + "/encrypted.raw"), stdout=raw, check=True, timeout=120)
-        raw.seek(0)
-        require(hashlib.file_digest(raw, "sha256").hexdigest() == attestation["encryptedSHA256"], "source digest did not match the exported bytes")
-        raw.seek(0)
-        subprocess.run(target.command("sudo", "install", "-m", "0600", "/dev/stdin", target.scratch + "/encrypted.raw"),
-                       stdin=raw, check=True, timeout=120)
+    if site:
+        site.transfer(directory, source, target, attestation["encryptedSHA256"])
+    else:
+        transfer_on_host(directory, source, target, attestation["encryptedSHA256"])
     transfer_ms = round((time.monotonic() - started) * 1000)
     target.record(receipt)
     target.run("sudo", "python3", "-c", FLIP_BYTE, target.scratch + "/encrypted.raw")
@@ -388,7 +415,7 @@ def exercise(authority, directory, source, target, origin, source_image, target_
             "unapprovedReplacementRejected": True, "receiptReplayPreserved": True, "keyWithheldDuringStaging": True,
             "readOnlyRecordMatched": True}
     if source_profile:
-        evidence.update(recover(authority, directory, source, target, source_profile, resource, staged, attestation, initial, fence_key, marker))
+        evidence.update(recover(authority, directory, source, target, source_profile, resource, staged, attestation, initial, fence_key, marker, site))
     return evidence
 
 

@@ -7,6 +7,7 @@ import os
 import shlex
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -23,20 +24,39 @@ INSTALL = ("sudo apt-get update -qq && sudo env DEBIAN_FRONTEND=noninteractive a
            "-y -qq --no-install-recommends ceph-mon ceph-osd ceph-volume ceph-mgr lvm2 gdisk && sudo apt-get clean")
 
 
+@dataclass(frozen=True)
+class Cluster:
+    nodes: dict
+    subnet: str
+    suffix: str = ""
+
+    @property
+    def first(self):
+        return next(iter(self.nodes))
+
+
+DEFAULT = Cluster(NODES, "10.231.1.0/24")
+
+
+def farm_cluster(farm):
+    nodes = {f"farm-{farm}-node-{index:02d}": f"10.231.{farm}.{10 + index}" for index in (1, 2, 3)}
+    return Cluster(nodes, f"10.231.{farm}.0/24", f"-farm-{farm}")
+
+
 def private_file(path, data):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as stream:
         stream.write(data)
 
 
-def boot_material(state):
-    directory = state / "storage-pki"
+def boot_material(state, cluster):
+    directory = state / ("storage-pki" + cluster.suffix)
     directory.mkdir(mode=0o700, exist_ok=True)
     fsid_path = directory / "cluster-id"
     if not fsid_path.exists():
         private_file(fsid_path, str(uuid4()).encode())
     fsid = str(UUID(fsid_path.read_text()))
-    ssh(state, FIRST, f"""set -eu
+    ssh(state, cluster.first, f"""set -eu
 sudo install -d -m 0750 -o ceph -g ceph {FILES}
 if ! sudo test -s {FILES}/admin.key; then
     sudo ceph-authtool --create-keyring {FILES}/admin.key --gen-key -n client.admin \\
@@ -54,7 +74,7 @@ sudo chmod 0600 {FILES}/admin.key {FILES}/mon.key {FILES}/osd-bootstrap.key
 sudo chown ceph:ceph {FILES}/admin.key {FILES}/mon.key {FILES}/osd-bootstrap.key
 if ! sudo test -s {FILES}/monmap; then
     sudo monmaptool --create --clobber --fsid {fsid} {FILES}/monmap.pending
-    {'; '.join(f"sudo monmaptool --addv {name} '[v2:{ip}:3300]' {FILES}/monmap.pending" for name, ip in NODES.items())}
+    {'; '.join(f"sudo monmaptool --addv {name} '[v2:{ip}:3300]' {FILES}/monmap.pending" for name, ip in cluster.nodes.items())}
     sudo chown ceph:ceph {FILES}/monmap.pending
     sudo mv {FILES}/monmap.pending {FILES}/monmap
 fi
@@ -62,23 +82,23 @@ fi
     material = {}
     for name in (*KEYS, "monmap"):
         path = directory / name
-        data = ssh(state, FIRST, f"sudo cat {FILES}/{name}")
+        data = ssh(state, cluster.first, f"sudo cat {FILES}/{name}")
         if not path.exists():
             private_file(path, data)
         elif path.read_bytes() != data:
             raise RuntimeError(f"the existing cluster setup differs from {name}")
         material[name] = data
-    addresses = ",".join(f"[v2:{address}:3300]" for address in NODES.values())
+    addresses = ",".join(f"[v2:{address}:3300]" for address in cluster.nodes.values())
     machines = json.loads((state / "state.json").read_text())["machines"]
     storage_ram = min(machine["guest"]["resources"]["memoryMiB"] for machine in machines
-                      if machine["guest"]["name"] in NODES)
+                      if machine["guest"]["name"] in cluster.nodes)
     memory_target = min(1024, storage_ram // 2) << 20
     material["ceph.conf"] = f"""[global]
 fsid = {fsid}
-mon initial members = {','.join(NODES)}
+mon initial members = {','.join(cluster.nodes)}
 mon host = {addresses}
-public network = 10.231.1.0/24
-cluster network = 10.231.1.0/24
+public network = {cluster.subnet}
+cluster network = {cluster.subnet}
 ms bind msgr1 = false
 ms cluster mode = secure
 ms service mode = secure
@@ -115,9 +135,9 @@ def command(state, args, node=FIRST):
     return ssh(state, node, shlex.join(["sudo", *args]))
 
 
-def quorum(state):
-    report = json.loads(command(state, ["ceph", "--connect-timeout", "5", "--format", "json", "quorum_status"]))
-    if set(report["quorum_names"]) != set(NODES):
+def quorum(state, cluster=DEFAULT):
+    report = json.loads(command(state, ["ceph", "--connect-timeout", "5", "--format", "json", "quorum_status"], cluster.first))
+    if set(report["quorum_names"]) != set(cluster.nodes):
         raise RuntimeError("the three dedicated monitors have not formed a quorum")
     return report["quorum_names"]
 
@@ -159,8 +179,8 @@ printf 'OSD %s on %s\\n' "$osd" "$disk"
     return result[-1]
 
 
-def pool_ready(state):
-    report = json.loads(command(state, ["ceph", "--connect-timeout", "5", "-s", "-f", "json"]))
+def pool_ready(state, cluster=DEFAULT):
+    report = json.loads(command(state, ["ceph", "--connect-timeout", "5", "-s", "-f", "json"], cluster.first))
     osds = report["osdmap"]
     if any(osds[key] != 3 for key in ("num_osds", "num_up_osds", "num_in_osds")):
         raise RuntimeError("Ceph has fewer than three active data disks")
@@ -172,37 +192,37 @@ def pool_ready(state):
     return report
 
 
-def prepare(state, install):
+def prepare(state, install, cluster=DEFAULT):
     machines = json.loads((state / "state.json").read_text())["machines"]
     capacities = {machine["guest"]["name"]: machine["guest"]["resources"].get("dataDiskMiB") for machine in machines}
-    if any(type(capacities.get(node)) is not int or capacities[node] <= 0 for node in NODES):
+    if any(type(capacities.get(node)) is not int or capacities[node] <= 0 for node in cluster.nodes):
         raise RuntimeError("the lab plan must assign each Ceph host its dedicated data disk")
     with ThreadPoolExecutor(max_workers=3) as pool:
-        for node in NODES:
+        for node in cluster.nodes:
             eventually(lambda: ssh(state, node, f"test -b {DEVICE}"), 60)
         if install:
-            list(pool.map(lambda node: ssh(state, node, INSTALL), NODES))
-        fsid, material = boot_material(state)
-        list(pool.map(lambda node: prepare_monitor(state, node, material), NODES))
-        peers = eventually(lambda: quorum(state), 80)
-        list(pool.map(lambda node: prepare_manager(state, node), NODES))
-        osds = list(pool.map(lambda node: prepare_osd(state, node, fsid, capacities[node]), NODES))
-    pools = json.loads(command(state, ["ceph", "osd", "pool", "ls", "-f", "json"]))
+            list(pool.map(lambda node: ssh(state, node, INSTALL), cluster.nodes))
+        fsid, material = boot_material(state, cluster)
+        list(pool.map(lambda node: prepare_monitor(state, node, material), cluster.nodes))
+        peers = eventually(lambda: quorum(state, cluster), 80)
+        list(pool.map(lambda node: prepare_manager(state, node), cluster.nodes))
+        osds = list(pool.map(lambda node: prepare_osd(state, node, fsid, capacities[node]), cluster.nodes))
+    pools = json.loads(command(state, ["ceph", "osd", "pool", "ls", "-f", "json"], cluster.first))
     if POOL not in pools:
-        command(state, ["ceph", "osd", "pool", "create", POOL, "16"])
-    command(state, ["rbd", "pool", "init", POOL])
-    status = eventually(lambda: pool_ready(state), 110)
+        command(state, ["ceph", "osd", "pool", "create", POOL, "16"], cluster.first)
+    command(state, ["rbd", "pool", "init", POOL], cluster.first)
+    status = eventually(lambda: pool_ready(state, cluster), 110)
     replication = {}
     for prop in ("size", "min_size", "crush_rule"):
-        replication.update(json.loads(command(state, ["ceph", "osd", "pool", "get", POOL, prop, "-f", "json"])))
+        replication.update(json.loads(command(state, ["ceph", "osd", "pool", "get", POOL, prop, "-f", "json"], cluster.first)))
     if replication.get("size") != 3 or replication.get("min_size") != 2 or replication.get("crush_rule") != "replicated_rule":
         raise RuntimeError("the storage pool does not have the required replication policy")
-    rule = json.loads(command(state, ["ceph", "osd", "crush", "rule", "dump", "replicated_rule", "-f", "json"]))
+    rule = json.loads(command(state, ["ceph", "osd", "crush", "rule", "dump", "replicated_rule", "-f", "json"], cluster.first))
     if not any(step.get("type") == "host" for step in rule["steps"]):
         raise RuntimeError("the Ceph replication rule does not distribute replicas across hosts")
     evidence = state / "evidence"
     evidence.mkdir(mode=0o700, exist_ok=True)
-    (evidence / "ceph-cluster.json").write_text(json.dumps({"fsid": fsid, "monitorQuorum": peers, "osds": osds,
+    (evidence / ("ceph-cluster" + cluster.suffix + ".json")).write_text(json.dumps({"fsid": fsid, "monitorQuorum": peers, "osds": osds,
                                                             "replication": replication, "failureDomain": "host",
                                                             "placementGroups": status["pgmap"]["num_pgs"]}, indent=2) + "\n")
     print("Three Ceph monitors and three replicated OSDs are available on separate KVM guests.")
@@ -212,8 +232,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--packages-installed", action="store_true", help="use packages already installed on the dedicated storage guests")
+    parser.add_argument("--farm", type=int, choices=(1, 2, 3, 4), help="use the first three nodes of this farm")
     args = parser.parse_args()
-    prepare(args.state.resolve(), not args.packages_installed)
+    cluster = farm_cluster(args.farm) if args.farm else DEFAULT
+    prepare(args.state.resolve(), not args.packages_installed, cluster)
 
 
 if __name__ == "__main__":

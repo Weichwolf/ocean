@@ -1,0 +1,21 @@
+farms: 4
+nodesPerFarm: 4
+overrides:
+  farm-1-node-01:
+    memoryMiB: 2048
+    dataDiskMiB: 4096
+  farm-1-node-02:
+    memoryMiB: 2048
+    dataDiskMiB: 4096
+  farm-1-node-03:
+    memoryMiB: 2048
+    dataDiskMiB: 4096
+  farm-2-node-01:
+    memoryMiB: 2048
+    dataDiskMiB: 4096
+  farm-2-node-02:
+    memoryMiB: 2048
+    dataDiskMiB: 4096
+  farm-2-node-03:
+    memoryMiB: 2048
+    dataDiskMiB: 4096

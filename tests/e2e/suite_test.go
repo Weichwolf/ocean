@@ -334,6 +334,8 @@ func selectCases(t *testing.T, profile string, catalog []harness.Case, explicit 
 		available = func(c harness.Case) bool { return c.ID == "FED-09" }
 	case "geo-writer-recovery":
 		available = func(c harness.Case) bool { return c.ID == "FED-10" }
+	case "geo-site-recovery":
+		available = func(c harness.Case) bool { return c.ID == "PROFILE-05" }
 	case "geo-autoscale":
 		available = func(c harness.Case) bool { return c.ID == "PROFILE-06" }
 	case "ipsec-gateway":
