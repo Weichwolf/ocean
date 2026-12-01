@@ -76,6 +76,12 @@ def controllers(state, scope):
     return result
 
 
+def directory_exec(state, worker, container, script, action, payload=None):
+    command = shlex.join(["podman", "exec", "-i", container, "/usr/bin/python3", "-c", script, action])
+    prefix = 'cd /; uid=$(id -u ocean-agent); sudo runuser -u ocean-agent -- env XDG_RUNTIME_DIR="/run/user/$uid" '
+    return ssh(state, worker, prefix + command, payload, timeout=35)
+
+
 def provision(state, scope):
     private = state / "workplace-sso.secret"
     if not private.exists():
@@ -86,9 +92,7 @@ def provision(state, scope):
 
     def container(peer, action, payload=None):
         worker, name = placements[peer["dnsName"]]
-        command = shlex.join(["podman", "exec", "-i", name, "/usr/bin/python3", "-c", CONTROLLER_SCRIPT, action])
-        prefix = 'cd /; uid=$(id -u ocean-agent); sudo runuser -u ocean-agent -- env XDG_RUNTIME_DIR="/run/user/$uid" '
-        return ssh(state, worker, prefix + command, payload, timeout=35)
+        return directory_exec(state, worker, name, CONTROLLER_SCRIPT, action, payload)
 
     peers = scope["controllers"]
     writer = next(peer for peer in peers if peer["writer"])

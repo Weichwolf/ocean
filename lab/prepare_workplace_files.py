@@ -3,21 +3,22 @@
 
 import argparse
 import json
+import secrets
 import shlex
 from pathlib import Path
 from uuid import uuid4
 
 from prepare_storage_provider import DEST as AGENT, WORKERS
-from region import DEST, NODES, OPERATOR, ROOT, ssh, upload
+from prepare_workplace_sso import controllers, directory_exec
+from region import DEST, NODES, ROOT, ssh, upload
 from verify_operations import wait_api
 from verify_workplace_debian import GUEST
-from verify_workplace_tenants import client_join
 
 
 PACKAGE_SETUP = r"""set -eu
 apt-get -qq update
 DEBIAN_FRONTEND=noninteractive apt-get -yqq --no-install-recommends install \
-    samba winbind libnss-winbind adcli krb5-user cifs-utils keyutils acl quota
+    samba winbind libnss-winbind krb5-user cifs-utils keyutils acl quota
 apt-get clean
 systemctl disable --now smbd winbind nmbd
 for database in passwd group; do
@@ -36,10 +37,7 @@ JOIN = """set -eu
 umask 077
 identity=$1
 writer=$2
-domain=$3
-machine=$4
-host=$5
-authority=$6
+authority=$3
 if net ads testjoin -S "$writer" >/dev/null 2>&1; then exit 0; fi
 private=$(mktemp -d /run/ocean-workplace-smb-XXXXXX)
 trap 'rm -r -- "$private"' EXIT
@@ -47,26 +45,50 @@ realm=${identity#*@}
 export KRB5_CONFIG="$private/krb5.conf"
 printf '%s\n' '[libdefaults]' "default_realm = $realm" 'rdns = false' 'dns_lookup_kdc = false' \
     '[realms]' "$realm = {" "kdc = $authority" '}' > "$KRB5_CONFIG"
-IFS= read -r password
-# Complete the scoped join before the Samba offline membership API tries
-# to authenticate the machine. An unused pre-staged account is disabled.
-printf '%s\n' "$password" | adcli join --domain "$domain" --domain-controller "$writer" \
-    --login-user "${identity%@*}" --computer-name "$machine" --host-fqdn "$host" \
-    --service-name cifs --host-keytab="$private/member.keytab" --stdin-password
 export KRB5CCNAME="FILE:$private/join"
-printf '%s\n' "$password" | kinit "$identity"
-unset password
-net offlinejoin provision "domain=$domain" "machine_name=$machine" "dcname=$writer" \
-    reuse "savefile=$private/member.odj" --option="password server=$writer" \
+kinit "$identity"
+net ads join -S "$writer" --option="password server=$writer" --no-dns-updates \
     --use-kerberos=required --use-krb5-ccache="$KRB5CCNAME"
 kdestroy
 unset KRB5CCNAME
-net offlinejoin requestodj "loadfile=$private/member.odj"
 for attempt in $(seq 1 8); do
     if net ads testjoin -S "$writer" --option="password server=$writer"; then exit 0; fi
     sleep 2
 done
 exit 1
+"""
+
+
+BOOTSTRAP_OPERATOR = r"""
+import json, re, sys, time
+sys.path.insert(0, "/usr/local/lib/ocean-directory")
+from controller import STATE, directory_settings, is_writer, read_checkpoint
+from domain_join import open_directory, principal, replace, transaction
+from samba import unix2nttime
+
+config = directory_settings()
+if not is_writer(config) or not re.fullmatch(r"ad\.workplace-[0-9a-f]{10}\.ocean\.test", config["domain"]):
+    raise RuntimeError("the bootstrap account requires the writer of a disposable workplace domain")
+root = read_checkpoint(STATE / "controller.json", config)
+database = open_directory(root / "etc/smb.conf")
+request = json.load(sys.stdin)
+name = request["name"]
+if not re.fullmatch(r"wpfileinit[0-9a-f]{8}", name):
+    raise RuntimeError("invalid disposable SMB bootstrap account")
+if sys.argv[1] == "open":
+    with transaction(database):
+        database.newuser(name, request["password"])
+        user = principal(database, name, "distinguishedName")
+        replace(database, user.dn, accountExpires=unix2nttime(int(time.time())+180))
+        database.add_remove_group_members("Domain Admins", [name], add_members_operation=True)
+elif sys.argv[1] == "close":
+    user = principal(database, name, "distinguishedName")
+    if user:
+        database.delete(user.dn)
+    if principal(database, name, "distinguishedName"):
+        raise RuntimeError("the disposable bootstrap account was not removed")
+else:
+    raise RuntimeError("unknown disposable account operation")
 """
 
 
@@ -103,23 +125,16 @@ def prepare(state):
                          "bin/ocean-smb-member": (ROOT / "bin/ocean-smb-member").read_bytes()}, AGENT)
     ssh(state, node, f"sudo install -m 0644 {AGENT}/smb-krb5.conf /etc/krb5.conf && "
         f"sudo {AGENT}/bin/ocean-smb-member -config {AGENT}/smb-member.json")
-    handoff = f"/tmp/ocean-workplace-file-join-{uuid4().hex[:10]}.secret"
+    controller, container = controllers(state, scope)[writer["dnsName"]]
+    operator = {"name": "wpfileinit"+uuid4().hex[:8], "password": "Oc9-"+secrets.token_urlsafe(32)}
+    directory_exec(state, controller, container, BOOTSTRAP_OPERATOR, "open", json.dumps(operator).encode())
     try:
-        authorization = client_join(state, hostname, handoff, "join")
-        request = json.loads(ssh(state, OPERATOR, shlex.join(["cat", handoff])))
-        user = authorization["userPrincipalName"].split("@", 1)[0]
-        command = shlex.join(["sudo", "sh", "-c", JOIN, "--", user+"@"+realm, writer["dnsName"],
-                              scope["domain"], hostname, name, writer["privateIPv4"]])
-        ssh(state, node, command, (request["password"] + "\n").encode(), timeout=75)
+        command = shlex.join(["sudo", "sh", "-c", JOIN, "--", operator["name"]+"@"+realm,
+                              writer["dnsName"], writer["privateIPv4"]])
+        ssh(state, node, command, (operator["password"] + "\n").encode(), timeout=75)
         label.write_text(hostname + "\n")
-    except Exception as failure:
-        try:
-            client_join(state, hostname, handoff, "close-join")
-        except Exception as cleanup:
-            failure.add_note(f"closing the scoped SMB machine join also failed: {cleanup}")
-        raise
-    else:
-        client_join(state, hostname, handoff, "close-join")
+    finally:
+        directory_exec(state, controller, container, BOOTSTRAP_OPERATOR, "close", json.dumps({"name": operator["name"]}).encode())
     storage = json.loads(ssh(state, node, f"sudo cat {AGENT}/storage.json"))
     storage["mountRoot"] = "/srv/ocean-smb/volumes"
     upload(state, node, {"smb-storage.json": json.dumps(storage).encode()}, AGENT)
@@ -132,7 +147,7 @@ def prepare(state):
         wait_api(state, replica)
     ssh(state, node, "sudo systemctl enable --now ocean-smb-agent.service")
     ssh(state, GUEST, "sudo sh -c 'cat >> /etc/hosts'", f"{address} {name}\n".encode())
-    output = {"server": name, "privateIPv4": address, "host": node, "secureChannel": True}
+    output = {"server": name, "privateIPv4": address, "host": node, "secureChannel": True, "bootstrapAccountRemoved": True}
     path.write_text(json.dumps(output, indent=2) + "\n")
     return output
 
