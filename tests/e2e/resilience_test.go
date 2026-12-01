@@ -43,6 +43,12 @@ func resilienceSteps(options labOptions) []harness.Step {
 		"--source-storage", options.geoSource, "--target-storage", options.geoTarget)
 	geoCheckpoint = requireDirectory(geoCheckpoint, options.geoSource, "OCEAN_E2E_GEO_SOURCE_STORAGE")
 	geoCheckpoint = requireDirectory(geoCheckpoint, options.geoTarget, "OCEAN_E2E_GEO_TARGET_STORAGE")
+	geoWriter := probe("geo-writer-recovery", options.geo, "OCEAN_E2E_GEO_STATE", "verify_geo_checkpoint.py",
+		[]string{"FED-10"}, []string{"geo-writer-recovery.json", "geo-writer-recovery-measurements.tsv"},
+		"--source-storage", options.geoSource, "--target-storage", options.geoTarget, "--source-profile", options.geoSourceProfile)
+	geoWriter = requireDirectory(geoWriter, options.geoSource, "OCEAN_E2E_GEO_SOURCE_STORAGE")
+	geoWriter = requireDirectory(geoWriter, options.geoTarget, "OCEAN_E2E_GEO_TARGET_STORAGE")
+	geoWriter = requireFile(geoWriter, options.geoSourceProfile, "OCEAN_E2E_GEO_SOURCE_PROFILE")
 	geoAutoscale := probe("geo-autoscale", options.geo, "OCEAN_E2E_GEO_STATE", "verify_geo_autoscale.py",
 		[]string{"PROFILE-06"}, []string{"geo-autoscale.json"}, "--package", options.packageDeb)
 	geoAutoscale.LabProfile = "geo-4x4"
@@ -64,6 +70,7 @@ func resilienceSteps(options labOptions) []harness.Step {
 		geoARM,
 		geoRecovery,
 		geoCheckpoint,
+		geoWriter,
 		geoAutoscale,
 	}
 }

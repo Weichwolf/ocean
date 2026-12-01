@@ -21,6 +21,8 @@ const usage = `usage: ocean-lab <command> [options]
   status -state DIR
   ssh    -state DIR GUEST [-- COMMAND]
   stop   -state DIR GUEST
+  interlock -state DIR -id ID GUEST
+  release-interlock -state DIR -id ID GUEST
   down   -state DIR
   shutdown -state DIR`
 
@@ -44,12 +46,14 @@ func run(ctx context.Context, args []string) error {
 	operation := args[0]
 	flags := flag.NewFlagSet(operation, flag.ContinueOnError)
 	flags.Usage = func() { _, _ = fmt.Fprintln(flags.Output(), usage) }
-	var profilePath, statePath, image string
+	var profilePath, statePath, image, interlockID string
 	var enrollmentFiles, selected []string
 	var reserve uint
 	switch operation {
 	case "plan", "up":
 		flags.StringVar(&profilePath, "profile", "", "path to a YAML lab profile")
+	case "interlock", "release-interlock":
+		flags.StringVar(&interlockID, "id", "", "explicit power interlock ID")
 	case "status", "ssh", "stop", "down", "shutdown":
 	default:
 		return fmt.Errorf("unknown command %q\n%s", operation, usage)
@@ -81,8 +85,9 @@ func run(ctx context.Context, args []string) error {
 		}
 		return err
 	}
-	if operation == "ssh" && flags.NArg() < 1 || operation == "stop" && flags.NArg() != 1 ||
-		operation != "ssh" && operation != "stop" && flags.NArg() != 0 {
+	oneGuest := operation == "stop" || operation == "interlock" || operation == "release-interlock"
+	if operation == "ssh" && flags.NArg() < 1 || oneGuest && flags.NArg() != 1 ||
+		operation != "ssh" && !oneGuest && flags.NArg() != 0 {
 		return fmt.Errorf("%s", usage)
 	}
 	var plan lab.Plan
@@ -123,6 +128,14 @@ func run(ctx context.Context, args []string) error {
 		return workspace.Shutdown(deadline)
 	case "stop":
 		return workspace.Stop(flags.Arg(0))
+	case "interlock":
+		observation, err := workspace.Interlock(ctx, flags.Arg(0), interlockID)
+		if err != nil {
+			return err
+		}
+		return printJSON(observation)
+	case "release-interlock":
+		return workspace.ReleaseInterlock(flags.Arg(0), interlockID)
 	case "ssh":
 		remote := flags.Args()[1:]
 		if len(remote) > 0 && remote[0] == "--" {

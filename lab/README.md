@@ -439,6 +439,31 @@ fenced ownership transfer. The staging operation keeps the writer epoch
 unchanged and requires only ciphertext, farm credentials, and signing keys.
 [Checkpoint acceptance protocol](../tests/e2e/protocol.md#encrypted-geo-checkpoints)
 
+After the old writer has been fenced and the authority has committed the
+replacement epoch, use the replacement host certificate
+`spiffe://ocean/farms/{farm}/hosts/{host}` and its configuration to activate
+the volume. The request JSON has `volume`, `writerEpoch`, `uid`,
+and `gid`. Supply the raw 32-byte tenant key in an owner-only local file.
+
+```sh
+ocean-geo-checkpoint -mode activate -config target.json -record activation.json -volume-key volume.key
+ocean-geo-checkpoint -mode deactivate -config target.json -record activation.json
+```
+
+Activation checks the exact farm, host, placement, generation, and epoch.
+It verifies the authorized snapshot and mounts its exclusive-lock writable
+RBD child. An authorized retry opens the same child and preserves its new
+writes. Deactivation closes the local writer without needing the quorum.
+
+For KVM fault tests, `ocean-lab interlock -state DIR -id ID GUEST` arms a
+persistent power-on guard and returns the terminal QEMU observation.
+The host kernel must support Unix peer pidfds. A targeted `up -only GUEST`
+is rejected while the guard is present and untargeted `up` skips held
+guests. Lab cleanup can run `release-interlock -state DIR -id ID GUEST`
+with the same ID after retiring the old writer. Keep the guard in place
+until recovery and retirement are complete.
+[Writer recovery acceptance protocol](../tests/e2e/protocol.md#interlocked-geo-writer-recovery)
+
 ## Regional management stack
 
 Build the binaries and start a fresh `single-farm-3` lab as shown above. Obtain the [etcd v3.6.17 Linux AMD64 archive](https://github.com/etcd-io/etcd/releases/tag/v3.6.17). The deploy script checks its SHA-256 before installing the binaries. Run the deploy and fault checks locally on the Debian host.

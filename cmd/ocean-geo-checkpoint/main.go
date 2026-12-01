@@ -26,17 +26,18 @@ type settings struct {
 }
 
 func main() {
-	mode := flag.String("mode", "", "capture or stage an encrypted recovery checkpoint")
+	mode := flag.String("mode", "", "capture, stage, activate, or deactivate an encrypted recovery checkpoint")
 	path := flag.String("config", "", "private local checkpoint worker configuration")
-	record := flag.String("record", "", "capture request or source-signed checkpoint JSON")
+	record := flag.String("record", "", "capture request, source-signed checkpoint, or activation request JSON")
 	data := flag.String("data", "", "private path for the encrypted export")
+	volumeKey := flag.String("volume-key", "", "owner-only file containing the raw volume key for activation")
 	flag.Parse()
-	if flag.NArg() != 0 || (*mode != "capture" && *mode != "stage") || *path == "" || *record == "" || *data == "" {
+	if flag.NArg() != 0 || *path == "" || *record == "" || !validArgs(*mode, *data, *volumeKey) {
 		flag.Usage()
 		os.Exit(2)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	err := run(ctx, *mode, *path, *record, *data)
+	err := run(ctx, *mode, *path, *record, *data, *volumeKey)
 	cancel()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ocean-geo-checkpoint:", err)
@@ -44,17 +45,21 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, mode, path, record, data string) error {
+func validArgs(mode, data, volumeKey string) bool {
+	switch mode {
+	case "capture", "stage":
+		return data != "" && volumeKey == ""
+	case "activate":
+		return data == "" && volumeKey != ""
+	case "deactivate":
+		return data == "" && volumeKey == ""
+	default:
+		return false
+	}
+}
+
+func run(ctx context.Context, mode, path, record, data, volumeKey string) error {
 	settings, err := config.Load(path, settings{})
-	if err != nil {
-		return err
-	}
-	key, err := signingKey(settings.SigningKeyFile)
-	if err != nil {
-		return err
-	}
-	defer clear(key)
-	client, err := georecovery.OpenAuthority(settings.Authority)
 	if err != nil {
 		return err
 	}
@@ -62,7 +67,28 @@ func run(ctx context.Context, mode, path, record, data string) error {
 	if err != nil {
 		return err
 	}
-	worker := georecovery.ReplicaWorker{Writer: settings.Writer, Storage: disk, Authority: client, Key: key}
+	worker := georecovery.ReplicaWorker{Writer: settings.Writer, Storage: disk}
+	if mode == "deactivate" {
+		request, err := config.Load(record, georecovery.ActivationRequest{})
+		if err != nil {
+			return err
+		}
+		return worker.Deactivate(ctx, request)
+	}
+	client, err := georecovery.OpenAuthority(settings.Authority)
+	if err != nil {
+		return err
+	}
+	worker.Authority = client
+	if mode == "activate" {
+		return activate(ctx, worker, record, volumeKey)
+	}
+	key, err := signingKey(settings.SigningKeyFile)
+	if err != nil {
+		return err
+	}
+	defer clear(key)
+	worker.Key = key
 	var signed georecovery.SignedCheckpoint
 	if mode == "capture" {
 		signed, err = capture(ctx, worker, record, data)
@@ -73,6 +99,28 @@ func run(ctx context.Context, mode, path, record, data string) error {
 		return err
 	}
 	return json.NewEncoder(os.Stdout).Encode(signed)
+}
+
+func activate(ctx context.Context, worker georecovery.ReplicaWorker, record, keyFile string) error {
+	request, err := config.Load(record, georecovery.ActivationRequest{})
+	if err != nil {
+		return err
+	}
+	file, err := privateInput(keyFile)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	key, err := io.ReadAll(io.LimitReader(file, storage.KeySize+1))
+	defer clear(key)
+	if err != nil {
+		return err
+	}
+	mounted, err := worker.Activate(ctx, request, key)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(mounted)
 }
 
 func signingKey(path string) (ed25519.PrivateKey, error) {

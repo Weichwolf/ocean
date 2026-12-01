@@ -252,6 +252,34 @@ cluster IDs and ciphertext digest. The TSV records size and capture,
 transfer, and staging times. The separate `PROFILE-05` scenario covers
 writer failover and client I/O.
 
+### Interlocked geo writer recovery
+
+Run `FED-10` with the two storage states and the witness setup for
+`FED-09`. Supply the source state profile for the final reboot, with
+`lab/profiles/smb-ha.yaml` as the default. Keep `farm-1-node-06` reachable
+as the source HTTP client and `farm-1-node-08` reachable in the target
+state as the recovery HTTP client. The probe abruptly powers off the
+source writer and temporarily degrades source Ceph. Use test-only states.
+
+```sh
+OCEAN_E2E_PROFILE=geo-writer-recovery OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  OCEAN_E2E_GEO_SOURCE_STORAGE="$SOURCE_STORAGE_STATE" \
+  OCEAN_E2E_GEO_TARGET_STORAGE="$TARGET_STORAGE_STATE" \
+  OCEAN_E2E_GEO_SOURCE_PROFILE=lab/profiles/smb-ha.yaml \
+  go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+The probe verifies a live writable origin, rejects early activation and
+unfenced or unauthorized transfer, then powers off the origin with a
+persistent interlock. A restart attempt must fail while the guest is
+held. The target commits the native checkpoint and serves the previous
+record within 30 seconds of initiating the interlock, with a checkpoint
+age of at most 90 seconds at the power-off observation. An acknowledged
+replacement write must survive unmount and reactivation. Testing includes
+the immutable snapshot, rejection of another host's certificate, and a
+second authority replica. The separate
+`PROFILE-05` case applies geo ingress, WAN partition and entire-site loss.
+
 ### Geo autoscaling
 
 Run `PROFILE-06` on the paired `geo-4x4` KVM topology with the home ARM and

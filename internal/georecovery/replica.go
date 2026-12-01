@@ -44,7 +44,7 @@ type ReplicaWorker struct {
 // Capture exports an already-flushed volume without releasing its writer.
 // Each request supplies a fresh snapshot name to preserve capture time.
 func (w ReplicaWorker) Capture(ctx context.Context, request ReplicaRequest, destination *os.File) (_ SignedCheckpoint, err error) {
-	if !request.valid() || request.Replacement.Farm == w.Writer.Farm || len(w.Key) != ed25519.PrivateKeySize {
+	if !request.valid() || request.Replacement.Farm == w.Writer.Farm || !w.matchesCertificate() || len(w.Key) != ed25519.PrivateKeySize {
 		return SignedCheckpoint{}, ErrInvalid
 	}
 	trust, err := w.Authority.replication(ctx, request.Volume, request.Replacement.Farm)
@@ -57,6 +57,9 @@ func (w ReplicaWorker) Capture(ctx context.Context, request ReplicaRequest, dest
 	image := trust.State.Volume.ID
 	if trust.State.Checkpoint != nil {
 		image = trust.State.Checkpoint.Image
+		if trust.State.Checkpoint.Bytes != 0 {
+			image = writerImage(trust.State)
+		}
 	}
 	if request.Image == image {
 		return SignedCheckpoint{}, ErrInvalid
@@ -97,7 +100,7 @@ func (w ReplicaWorker) Capture(ctx context.Context, request ReplicaRequest, dest
 // Stage verifies incoming bytes before publishing a new target image and
 // verifies the immutable target snapshot before signing a transfer receipt.
 func (w ReplicaWorker) Stage(ctx context.Context, signed SignedCheckpoint, source *os.File) (SignedCheckpoint, error) {
-	if len(signed.Attestation) > 4096 || len(signed.TargetSignature) != 0 || len(w.Key) != ed25519.PrivateKeySize {
+	if len(signed.Attestation) > 4096 || len(signed.TargetSignature) != 0 || !w.matchesCertificate() || len(w.Key) != ed25519.PrivateKeySize {
 		return SignedCheckpoint{}, ErrInvalid
 	}
 	point, err := config.Decode(bytes.NewReader(signed.Attestation), Checkpoint{})
@@ -129,6 +132,11 @@ func (w ReplicaWorker) Stage(ctx context.Context, signed SignedCheckpoint, sourc
 	}
 	signed.TargetSignature = ed25519.Sign(w.Key, signed.Attestation)
 	return signed, nil
+}
+
+func (w ReplicaWorker) matchesCertificate() bool {
+	identity := w.Authority.identity
+	return identity.farm == w.Writer.Farm && (identity.host == "" || identity.host == w.Writer.Host)
 }
 
 func (w ReplicaWorker) checkReplication(ctx context.Context, point Checkpoint, before replicationTrust) error {
