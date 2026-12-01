@@ -300,6 +300,8 @@ func selectCases(t *testing.T, profile string, catalog []harness.Case, explicit 
 		available = func(c harness.Case) bool {
 			return c.Gate == "required" && c.ID != "LAB-02" && !slices.Contains(small, c.ID)
 		}
+	case "development-load":
+		available = func(c harness.Case) bool { return c.ID == "PROD-02" }
 	case "single-farm-3":
 		available = func(c harness.Case) bool { return slices.Contains(small, c.ID) }
 	case "scale-16":

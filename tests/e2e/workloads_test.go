@@ -53,5 +53,7 @@ func workloadSteps(options labOptions) []harness.Step {
 			[]string{"monitor-controlplane.json"}),
 		regional(options, "application-insights", "verify_insights.py", []string{"OBS-02"}, []string{"application-insights.json"}),
 		regional(options, "telemetry-outage", "verify_telemetry_outage.py", []string{"OBS-02", "OBS-04"}, []string{"telemetry-outage.json"}),
+		regional(options, "development-load", "verify_qualification_load.py", []string{"PROD-02"},
+			[]string{"qualification-load.json", "qualification-load-measurements.tsv"}),
 	}
 }

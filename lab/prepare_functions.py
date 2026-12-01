@@ -73,7 +73,7 @@ fi
 """)
 
 
-def prepare(state, package, cache, registry_port):
+def prepare(state, package, cache, registry_port, *, node_only=False):
     certs = state / "functions-registry"
     certs.mkdir(mode=0o700, exist_ok=True)
     store = certs / "store"
@@ -90,7 +90,7 @@ def prepare(state, package, cache, registry_port):
            "--volume", f"{store}:/var/lib/registry",
            "--volume", f"{certs}/registry.pem:/registry.pem:ro", "--volume", f"{certs}/registry.key:/registry.key:ro",
            "--env", "REGISTRY_HTTP_TLS_CERTIFICATE=/registry.pem", "--env", "REGISTRY_HTTP_TLS_KEY=/registry.key", REGISTRY_IMAGE)
-    images = {version: details["image"] for version, details in build(cache).items()}
+    images = {} if node_only else {version: details["image"] for version, details in build(cache).items()}
     images["node"] = build_fixture("node")
     refs = {}
     with tempfile.TemporaryDirectory(prefix="ocean-function-registry-") as folder:
@@ -123,7 +123,7 @@ def prepare(state, package, cache, registry_port):
         list(pool.map(provision, WORKERS))
     publish(state, function_plans=True, function_domain=FUNCTION_DOMAIN, function_registry=registry)
     (certs / "images.json").write_text(json.dumps(refs, indent=2) + "\n")
-    print("Staged digest-pinned Java and Node.js Function images on both storage-capable workers.", flush=True)
+    print(f"Staged digest-pinned Function fixtures {', '.join(refs)} on both storage-capable workers.", flush=True)
 
 
 def prepare_zip_slots(state, package):
@@ -153,12 +153,14 @@ def main():
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--registry-port", type=int, default=5443)
-    parser.add_argument("--zip-slots", action="store_true", help="prepare the pinned Node.js ZIP runtime and regional SCM/slot endpoints")
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument("--zip-slots", action="store_true", help="prepare the pinned Node.js ZIP runtime and regional SCM/slot endpoints")
+    profiles.add_argument("--node-only", action="store_true", help="stage only the Node.js HTTP telemetry fixture")
     args = parser.parse_args()
     if args.zip_slots:
         prepare_zip_slots(args.state.resolve(), args.package.resolve())
     else:
-        prepare(args.state.resolve(), args.package.resolve(), args.cache, args.registry_port)
+        prepare(args.state.resolve(), args.package.resolve(), args.cache, args.registry_port, node_only=args.node_only)
 
 
 if __name__ == "__main__":

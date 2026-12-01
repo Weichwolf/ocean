@@ -38,7 +38,7 @@ def command(cli, rows, version, values, label, *, expected=None):
 
 
 def exercise(settings, matrix, fixture, phase, images, runtime="v1", parallel_create=False):
-    if phase == "setup":
+    if phase in ("setup", "stage"):
         tenant, foreign = create_customers(settings)
         nonce = uuid4().hex[:10]
         state = {"tenant": tenant, "foreign": foreign, "group": "fx-" + nonce, "plan": "b1", "app": "fx" + nonce,
@@ -72,18 +72,22 @@ def exercise(settings, matrix, fixture, phase, images, runtime="v1", parallel_cr
         def public_properties(output):
             return output.get("properties", output)
 
-        if phase == "setup":
+        if phase in ("setup", "stage"):
             contract.command("group-create", state["group"])
             run("storage-account-create")
             run("function-plan-create")
-        if phase in ("setup", "inspect"):
+            if phase == "stage":
+                return {"staged": True}
+        if phase in ("setup", "create", "inspect"):
             profile = run("function-plan-show")
             if profile["sku"]["name"] != "B1" or not public_properties(profile)["reserved"]:
                 raise RuntimeError("the ARM Functions plan did not round-trip")
             attempts = 0
-            if phase == "setup":
+            creation = {}
+            if phase in ("setup", "create"):
                 label = "function-node-create" if state.get("image") == "node" else "function-app-create"
                 attempts = 3 if parallel_create else 1
+                started = round(time.time() * 1000)
                 if attempts == 1:
                     run(label)
                 else:
@@ -91,19 +95,21 @@ def exercise(settings, matrix, fixture, phase, images, runtime="v1", parallel_cr
                         completed = list(pool.map(lambda _: run(label), range(attempts)))
                     if {reply["id"] for reply in completed} != {app_id}:
                         raise RuntimeError("parallel CLI creates returned different Functions IDs")
+                creation = {"startedUnixMs": started, "finishedUnixMs": round(time.time() * 1000)}
             shown = run("function-app-show")
             if shown["id"] != app_id or public_properties(shown)["state"] != "Running":
                 raise RuntimeError("the Azure CLI returned before the native Function host was ready")
             discovered = run("function-list")
             if len(discovered) != 1 or discovered[0]["name"].split("/")[-1] != "hello":
                 raise RuntimeError("the native HTTP Function was not discovered")
-            if phase == "setup":
+            if phase in ("setup", "create"):
                 run("function-key-set")
             listed = run("function-key-list")
             if listed.get("e2e") != state["key"] or "_master" in listed:
                 raise RuntimeError("the native Function key state did not round-trip securely")
             return {"id": app_id, "host": public_properties(shown)["defaultHostName"], "azureCLI": contract.version["azure-cli"],
                     "nativeFunctionDiscovered": True, "configuredKeyRoundTrip": True, "createAttempts": attempts,
+                    **creation,
                     "tenant": tenant["tenant"], "subscription": tenant["subscription"], "group": state["group"]}
         if phase == "authorize":
             client, principal, credential = create_service_principal(cli)
@@ -204,7 +210,7 @@ def main():
     parser.add_argument("--fixture", required=True, type=Path)
     parser.add_argument("--images", required=True, type=Path)
     parser.add_argument("--phase", required=True,
-                        choices=("setup", "inspect", "authorize", "update", "publish", "egress", "integrate",
+                        choices=("setup", "stage", "create", "inspect", "authorize", "update", "publish", "egress", "integrate",
                                  "integration-status", "start", "stop", "restart", "cleanup"))
     parser.add_argument("--runtime", choices=("v1", "node"), default="v1")
     parser.add_argument("--parallel-create", action="store_true")
