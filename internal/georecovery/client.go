@@ -24,8 +24,9 @@ type AuthorityConnection struct {
 }
 
 type AuthorityClient struct {
-	origin string
-	client *http.Client
+	origin   string
+	identity principal
+	client   *http.Client
 }
 
 func OpenAuthority(config AuthorityConnection) (AuthorityClient, error) {
@@ -38,6 +39,14 @@ func OpenAuthority(config AuthorityConnection) (AuthorityClient, error) {
 	if err != nil {
 		return AuthorityClient{}, fmt.Errorf("read the farm certificate: %w", err)
 	}
+	leaf, err := x509.ParseCertificate(certificate.Certificate[0])
+	if err != nil || len(leaf.URIs) != 1 {
+		return AuthorityClient{}, errors.New("invalid writer authority farm certificate")
+	}
+	identity := farmPrincipal(leaf.URIs[0].String())
+	if identity.farm == "" {
+		return AuthorityClient{}, errors.New("invalid writer authority farm identity")
+	}
 	ca, err := os.ReadFile(config.CAFile)
 	if err != nil {
 		return AuthorityClient{}, fmt.Errorf("read the writer authority CA: %w", err)
@@ -48,30 +57,50 @@ func OpenAuthority(config AuthorityConnection) (AuthorityClient, error) {
 	}
 	transport := &http.Transport{MaxResponseHeaderBytes: 16 << 10, TLSClientConfig: &tls.Config{
 		MinVersion: tls.VersionTLS13, RootCAs: roots, Certificates: []tls.Certificate{certificate}}}
-	return AuthorityClient{origin: config.Origin, client: &http.Client{Timeout: 6 * time.Second, Transport: transport,
+	return AuthorityClient{origin: config.Origin, identity: identity, client: &http.Client{Timeout: 6 * time.Second, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 func (c AuthorityClient) replication(ctx context.Context, volume Volume, target string) (replicationTrust, error) {
-	var empty replicationTrust
+	trust, err := readAuthority(ctx, c, volume, "/targets/"+target, replicationTrust{})
+	if err != nil {
+		return replicationTrust{}, err
+	}
+	if !trust.State.validFor(volume) || len(trust.SourceKey) != ed25519.PublicKeySize || len(trust.TargetKey) != ed25519.PublicKeySize {
+		return replicationTrust{}, ErrProof
+	}
+	return trust, nil
+}
+
+func (c AuthorityClient) state(ctx context.Context, volume Volume) (State, error) {
+	state, err := readAuthority(ctx, c, volume, "", State{})
+	if err != nil {
+		return State{}, err
+	}
+	if !state.validFor(volume) {
+		return State{}, ErrProof
+	}
+	return state, nil
+}
+
+func (s State) validFor(volume Volume) bool {
+	return s.Volume == volume && s.Writer.valid() && s.Epoch > 0
+}
+
+func readAuthority[T any](ctx context.Context, c AuthorityClient, volume Volume, suffix string, defaults T) (T, error) {
 	endpoint := c.origin + "/ocean/recovery/v1/tenants/" + volume.Tenant + "/subscriptions/" + volume.Subscription +
-		"/volumes/" + volume.ID + "/targets/" + target
+		"/volumes/" + volume.ID + suffix
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return empty, err
+		return defaults, err
 	}
 	response, err := c.client.Do(request)
 	if err != nil {
-		return empty, fmt.Errorf("read replica authorization: %w", err)
+		return defaults, fmt.Errorf("read writer authority: %w", err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return empty, fmt.Errorf("replica authorization returned HTTP %d", response.StatusCode)
+		return defaults, fmt.Errorf("writer authority returned HTTP %d", response.StatusCode)
 	}
-	trust, err := config.Decode(io.LimitReader(response.Body, 16<<10), empty)
-	if err != nil || trust.State.Volume != volume || !trust.State.Writer.valid() || trust.State.Epoch < 1 ||
-		len(trust.SourceKey) != ed25519.PublicKeySize || len(trust.TargetKey) != ed25519.PublicKeySize {
-		return empty, ErrProof
-	}
-	return trust, nil
+	return config.Decode(io.LimitReader(response.Body, 16<<10), defaults)
 }

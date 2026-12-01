@@ -14,6 +14,10 @@ import (
 // Call verifies the guest name before issuing one monitor command. A blank
 // command verifies the connection and guest identity only.
 func Call(ctx context.Context, path, name, command string, result any) error {
+	return call(ctx, path, name, command, result, nil)
+}
+
+func call(ctx context.Context, path, name, command string, result any, verified func(*net.UnixConn) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	connection, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", path)
@@ -71,6 +75,15 @@ func Call(ctx context.Context, path, name, command string, result any) error {
 	}
 	if identity.Name != name {
 		return fmt.Errorf("wrong guest at %s: got %q, want %q", path, identity.Name, name)
+	}
+	if verified != nil {
+		socket, ok := connection.(*net.UnixConn)
+		if !ok {
+			return errors.New("QMP requires a local Unix socket")
+		}
+		if err := verified(socket); err != nil {
+			return err
+		}
 	}
 	if command == "" {
 		return nil

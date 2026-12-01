@@ -36,6 +36,8 @@ type labOptions struct {
 	backup      string
 	phaseOne    bool
 	rackSite    bool
+
+	geoSourceProfile string
 }
 
 func TestAcceptanceMatrix(t *testing.T) {
@@ -261,9 +263,10 @@ func configureLab(root, profile string) labOptions {
 		regional: localPath(root, envOr("OCEAN_E2E_STATE", os.Getenv("LAB_STATE"))),
 		small:    localPath(root, os.Getenv("OCEAN_E2E_SMALL_STATE")), scale: localPath(root, os.Getenv("OCEAN_E2E_SCALE_STATE")),
 		geo: localPath(root, os.Getenv("OCEAN_E2E_GEO_STATE")), geoTopology: "geo-4x4",
-		geoSource:  localPath(root, os.Getenv("OCEAN_E2E_GEO_SOURCE_STORAGE")),
-		geoTarget:  localPath(root, os.Getenv("OCEAN_E2E_GEO_TARGET_STORAGE")),
-		packageDeb: localPath(root, os.Getenv("OCEAN_E2E_PACKAGE")), backup: localPath(root, os.Getenv("OCEAN_E2E_ETCD_ARCHIVE")),
+		geoSource:        localPath(root, os.Getenv("OCEAN_E2E_GEO_SOURCE_STORAGE")),
+		geoTarget:        localPath(root, os.Getenv("OCEAN_E2E_GEO_TARGET_STORAGE")),
+		geoSourceProfile: localPath(root, envOr("OCEAN_E2E_GEO_SOURCE_PROFILE", "lab/profiles/smb-ha.yaml")),
+		packageDeb:       localPath(root, os.Getenv("OCEAN_E2E_PACKAGE")), backup: localPath(root, os.Getenv("OCEAN_E2E_ETCD_ARCHIVE")),
 		domain: localPath(root, os.Getenv("OCEAN_E2E_DOMAIN_STATE")), domainImage: localPath(root, os.Getenv("OCEAN_E2E_DEBIAN_IMAGE")),
 		ipsec:      localPath(root, os.Getenv("OCEAN_E2E_IPSEC_LAB_STATE")),
 		sambaImage: os.Getenv("OCEAN_E2E_SAMBA_IMAGE"),
@@ -329,6 +332,8 @@ func selectCases(t *testing.T, profile string, catalog []harness.Case, explicit 
 		available = func(c harness.Case) bool { return c.ID == "FED-08" }
 	case "geo-checkpoint":
 		available = func(c harness.Case) bool { return c.ID == "FED-09" }
+	case "geo-writer-recovery":
+		available = func(c harness.Case) bool { return c.ID == "FED-10" }
 	case "geo-autoscale":
 		available = func(c harness.Case) bool { return c.ID == "PROFILE-06" }
 	case "ipsec-gateway":

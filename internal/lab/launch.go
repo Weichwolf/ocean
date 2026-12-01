@@ -104,10 +104,18 @@ func (lab *Lab) UpSelected(ctx context.Context, plan Plan, image string, reserve
 		return errors.New("the configured host memory reserve exceeds available memory")
 	}
 	budget := memory - reserveMiB
+	eligible := make([]Guest, 0, len(plan.Guests))
 	for _, guest := range plan.Guests {
 		if len(start) > 0 && !start[guest.Name] {
 			continue
 		}
+		if hold := machines[guest.Name].Interlock; hold != nil {
+			if start[guest.Name] {
+				return fmt.Errorf("guest %q is held by power interlock %q", guest.Name, hold.ID)
+			}
+			continue
+		}
+		eligible = append(eligible, guest)
 		running, err := lab.running(guest.Name)
 		if err != nil {
 			return err
@@ -142,10 +150,7 @@ func (lab *Lab) UpSelected(ctx context.Context, plan Plan, image string, reserve
 			return err
 		}
 	}
-	for _, guest := range plan.Guests {
-		if len(start) > 0 && !start[guest.Name] {
-			continue
-		}
+	for _, guest := range eligible {
 		running, err := lab.running(guest.Name)
 		if err != nil {
 			return err

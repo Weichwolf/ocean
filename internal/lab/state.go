@@ -11,9 +11,10 @@ import (
 
 // Machine contains the persistent inventory record for one launched guest.
 type Machine struct {
-	Guest          Guest  `json:"guest"`
-	SSHPort        int    `json:"sshPort"`
-	EnrollmentSeed string `json:"enrollmentSeed,omitempty"`
+	Guest          Guest           `json:"guest"`
+	SSHPort        int             `json:"sshPort"`
+	EnrollmentSeed string          `json:"enrollmentSeed,omitempty"`
+	Interlock      *PowerInterlock `json:"powerInterlock,omitempty"`
 }
 
 type state struct {
@@ -89,14 +90,20 @@ func (lab *Lab) save(current state) error {
 	defer func() { _ = os.Remove(temporary.Name()) }()
 	encoder := json.NewEncoder(temporary)
 	encoder.SetIndent("", "  ")
-	err = encoder.Encode(current)
-	if closeErr := temporary.Close(); err == nil {
-		err = closeErr
+	if err = encoder.Encode(current); err == nil {
+		err = temporary.Sync()
 	}
+	if err := errors.Join(err, temporary.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(temporary.Name(), filepath.Join(lab.root, "state.json")); err != nil {
+		return err
+	}
+	root, err := os.Open(lab.root)
 	if err != nil {
 		return err
 	}
-	return os.Rename(temporary.Name(), filepath.Join(lab.root, "state.json"))
+	return errors.Join(root.Sync(), root.Close())
 }
 
 func (lab *Lab) node(name string) string {

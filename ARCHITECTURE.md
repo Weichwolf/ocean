@@ -307,6 +307,11 @@ The source exports a flushed LUKS2 RBD snapshot as ciphertext. The target
 verifies the signed digest against the received bytes and its own persisted
 Ceph snapshot before issuing a countersigned receipt. Checkpoint staging
 uses farm credentials and leaves the writer epoch unchanged.
+The replacement worker reads the committed epoch over mTLS, verifies the
+immutable destination snapshot and mounts a writable RBD child for that
+assignment. The child retains writes across retries and remounts. The
+KVM lab persists the old host's power-on guard before proceeding and uses
+the QEMU process exit as the terminal power-off observation.
 
 The KVM lab runs four separate three-voter regional quorums and adds a
 compute-only node per farm through first-boot certificate enrollment. The

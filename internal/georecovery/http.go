@@ -30,7 +30,8 @@ type replicationTrust struct {
 }
 
 func (a Authority) serveReplication(w http.ResponseWriter, r *http.Request) {
-	farm, _ := recoveryIdentity(r)
+	identity := recoveryIdentity(r)
+	farm := identity.farm
 	if farm == "" {
 		writeError(w, ErrTarget)
 		return
@@ -50,7 +51,8 @@ func (a Authority) serveReplication(w http.ResponseWriter, r *http.Request) {
 	}
 	source := current.State.Writer.Farm
 	replacement, approved := current.Policy.Farms[target]
-	if !approved || target == source || (farm != source && farm != target) {
+	if !approved || target == source || (farm != source && farm != target) ||
+		(farm == source && identity.host != "" && identity.host != current.State.Writer.Host) {
 		writeError(w, ErrTarget)
 		return
 	}
@@ -60,27 +62,44 @@ func (a Authority) serveReplication(w http.ResponseWriter, r *http.Request) {
 		SourceKey: current.Policy.Farms[source].CheckpointKey, TargetKey: replacement.CheckpointKey})
 }
 
-func recoveryIdentity(r *http.Request) (farm string, admin bool) {
+type principal struct {
+	farm  string
+	host  string
+	admin bool
+}
+
+func recoveryIdentity(r *http.Request) principal {
 	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.PeerCertificates) == 0 {
-		return "", false
+		return principal{}
 	}
 	leaf := r.TLS.PeerCertificates[0]
 	if len(leaf.URIs) != 1 {
-		return "", false
+		return principal{}
 	}
 	name := leaf.URIs[0].String()
 	if name == "spiffe://ocean/geo-recovery/admin" {
-		return "", true
+		return principal{admin: true}
 	}
-	if farm, ok := strings.CutPrefix(name, "spiffe://ocean/farms/"); ok && storage.ValidID(farm) {
-		return farm, false
+	return farmPrincipal(name)
+}
+
+func farmPrincipal(uri string) principal {
+	remainder, ok := strings.CutPrefix(uri, "spiffe://ocean/farms/")
+	if !ok {
+		return principal{}
 	}
-	return "", false
+	farm, host, hostIdentity := strings.Cut(remainder, "/hosts/")
+	if !storage.ValidID(farm) || (hostIdentity && !storage.ValidID(host)) {
+		return principal{}
+	}
+	return principal{farm: farm, host: host}
 }
 
 func (a Authority) serveVolume(w http.ResponseWriter, r *http.Request) {
-	farm, admin := recoveryIdentity(r)
-	if farm == "" && !admin || r.Method == http.MethodPut && !admin || r.Method == http.MethodPost && admin {
+	identity := recoveryIdentity(r)
+	farm, admin := identity.farm, identity.admin
+	if farm == "" && !admin || r.Method == http.MethodPut && !admin ||
+		r.Method == http.MethodPost && (admin || identity.host != "") {
 		http.Error(w, "geo recovery identity is not authorized", http.StatusForbidden)
 		return
 	}
@@ -96,6 +115,9 @@ func (a Authority) serveVolume(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		state, err = a.Read(ctx, volume, farm)
+		if err == nil && identity.host != "" && (state.Writer.Farm != farm || state.Writer.Host != identity.host) {
+			err = ErrTarget
+		}
 	case http.MethodPut:
 		policy, decodeErr := config.Decode(http.MaxBytesReader(w, r.Body, 12<<10), Enrollment{})
 		if decodeErr != nil {
