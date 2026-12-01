@@ -36,11 +36,11 @@ def ready(state):
     return ssh(state, OPERATOR, f"curl --fail --silent --show-error --max-time 3 --cacert {DEST}/pki/ingress-ca.pem https://{ARM}/readyz")
 
 
-def verify_dns(state, server):
+def verify_dns(state, server, *, observer=OPERATOR, namespace=None, names=None, address=VIP):
     probe = '''import secrets, socket, struct, sys
-server, domain, vip = sys.argv[1:]
-for name in ('arm.', 'id.'):
-    labels = (name + domain).split('.')
+server, expected, *names = sys.argv[1:]
+for name in names:
+    labels = name.split('.')
     transaction = secrets.randbelow(65536)
     request = struct.pack('!6H', transaction, 0, 1, 0, 0, 0)
     request += b''.join(bytes([len(label)]) + label.encode() for label in labels) + b'\\x00' + struct.pack('!HH', 1, 1)
@@ -58,10 +58,11 @@ for name in ('arm.', 'id.'):
             offset += reply[offset] + 1
         offset += 1
     kind, record_class, _, count = struct.unpack('!HHIH', reply[offset:offset+10])
-    if code != transaction or flags & 0x860f != 0x8400 or answers != 1 or (kind, record_class, count) != (1, 1, 4) or reply[offset+10:offset+14] != socket.inet_aton(vip):
+    if code != transaction or flags & 0x860f != 0x8400 or answers != 1 or (kind, record_class, count) != (1, 1, 4) or reply[offset+10:offset+14] != socket.inet_aton(expected):
         raise SystemExit('expected an authoritative management A record from ' + server)
 '''
-    ssh(state, OPERATOR, shlex.join(["python3", "-c", probe, server, DOMAIN, VIP]))
+    context = ["sudo", "ip", "netns", "exec", namespace] if namespace else []
+    ssh(state, observer, shlex.join([*context, "python3", "-c", probe, server, address, *(names or (f"arm.{DOMAIN}", f"id.{DOMAIN}"))]))
 
 
 def active_gateway(state):
@@ -200,7 +201,7 @@ def verify(state, profile, phase=None, fault=None, evidence=None):
             if phase:
                 phase("leader")
             start = time.monotonic()
-            ssh(state, node, "sudo systemctl poweroff --no-block")
+            lab(state, "stop", node)
             eventually(lambda: require(not powered_on(state, node), "leader guest is still running"), 15)
             eventually(lambda: ready(state), 10)
             require(ssh(state, OPERATOR, etcdctl(f"get {key} --print-value-only")).strip() == b"committed", "acknowledged value changed after leader failure")
@@ -216,7 +217,7 @@ def verify(state, profile, phase=None, fault=None, evidence=None):
                                            "newMemberId": leader_ids.pop(), "survivingVoters": remaining})
             print(f"After loss of leader {node}, the remaining quorum preserved the value and accepted a new write.", flush=True)
         finally:
-            lab(state, "up", "-profile", profile)
+            lab(state, "up", "-profile", profile, "-only", node)
         eventually(lambda: ssh(state, OPERATOR, etcdctl("endpoint health --cluster")))
         member = NODES[node]
         eventually(lambda: require(ssh(state, OPERATOR, etcdctl(f"get {key} --print-value-only --consistency=s", [member])).strip()

@@ -47,13 +47,17 @@ func rbdLabBackend(t *testing.T) (Backend, []byte, string) {
 
 func rbdLabWorker(t *testing.T) (int, int) {
 	t.Helper()
-	account, err := user.Lookup("ocean-agent")
+	name := os.Getenv("OCEAN_E2E_RBD_READ_USER")
+	if name == "" {
+		name = "ocean-agent"
+	}
+	account, err := user.Lookup(name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	uid, uidErr := strconv.Atoi(account.Uid)
 	gid, gidErr := strconv.Atoi(account.Gid)
-	if uidErr != nil || gidErr != nil {
+	if uidErr != nil || gidErr != nil || uid <= 0 || gid <= 0 {
 		t.Fatal("invalid lab runtime identity")
 	}
 	return uid, gid

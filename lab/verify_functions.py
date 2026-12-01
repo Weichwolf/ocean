@@ -85,6 +85,12 @@ fi
 
 
 def clean_egress(state):
+    ssh(state, CUSTOMER, f"""set -eu
+if sudo test -e /run/netns/{SOURCE_NS}; then
+    sudo systemctl stop {SOURCE_UNIT} || true
+    sudo ip netns del {SOURCE_NS}
+fi
+""")
     for node in GATEWAYS:
         ssh(state, node, f"""set -eu
 if sudo test -e /run/systemd/system/{EGRESS_UNIT}; then
@@ -93,12 +99,6 @@ if sudo test -e /run/systemd/system/{EGRESS_UNIT}; then
     sudo systemctl daemon-reload
 fi
 if sudo test -e /run/netns/{EGRESS_NS}; then sudo ip netns del {EGRESS_NS}; fi
-""")
-    ssh(state, CUSTOMER, f"""set -eu
-if sudo test -e /run/netns/{SOURCE_NS}; then
-    sudo systemctl stop {SOURCE_UNIT} || true
-    sudo ip netns del {SOURCE_NS}
-fi
 """)
     restore_gateway(state)
 

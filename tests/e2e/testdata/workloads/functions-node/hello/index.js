@@ -61,6 +61,16 @@ module.exports = async function (context, request) {
             headers['x-ocean-fixture-dependency-status'] = String(response.status);
             spans.push(traceSpan(trace, randomBytes(8).toString('hex'), 3, begin, response.status,
                 [stringAttribute('server.address', new URL(target).hostname)], [], invocation));
+        } else if (mode === 'source') {
+            const endpoint = process.env.OCEAN_OBSERVER_URL;
+            if (!endpoint) {
+                status = 400;
+                payload = 'node:missing-observer\n';
+            } else {
+                const response = await fetch(endpoint, {signal: AbortSignal.timeout(1800)});
+                status = response.ok ? 200 : 502;
+                payload = await response.text();
+            }
         }
     } catch (error) {
         const at = epochNanos();

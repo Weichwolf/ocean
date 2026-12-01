@@ -111,12 +111,18 @@ sudo ip -n {ACI_PROBE} link set lo up
                      "--max-time", "4", "-o", "/dev/null", "-w", "%{http_code}", *function_args[:4], function_args[-1]]))
         require(status == b"401", "the Functions host accepted an unauthorized keyless invocation")
 
-    def load(self, kind, ready):
+    def load(self, kind, ready, *, continuous_seconds=None):
         guest, netns, args, marker = self.requests[kind]
-        config = json.dumps({"profile": self.limits, "curl": args, "marker": marker}).encode()
+        traffic = {"profile": self.limits, "curl": args, "marker": marker}
+        duration = self.limits["steadySeconds"]
+        if continuous_seconds:
+            duration = continuous_seconds
+            traffic.update(profile={**self.limits, "steadySeconds": duration}, readyFile=self.directory + "/load.ready",
+                           stopFile=self.directory + "/load.stop")
+        config = json.dumps(traffic).encode()
         command = shlex.join(["sudo", "ip", "netns", "exec", netns, "nice", "-n", "10", "python3", "-B", self.directory + "/load.py"])
         ready.wait(15)
-        return json.loads(ssh(self.state, guest, command, config, timeout=self.limits["steadySeconds"] + 45))
+        return json.loads(ssh(self.state, guest, command, config, timeout=duration + 45))
 
     def cleanup(self):
         for guest in (OBSERVER, CUSTOMER):

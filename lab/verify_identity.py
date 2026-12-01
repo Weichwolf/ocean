@@ -76,9 +76,12 @@ def verify(state, azure_cli_package=None):
     check_ingress(state)
     prepare_subscription(state)
     begin = time.monotonic()
-    baseline = login(state)
-    print(f"Fresh user and application sign-ins passed in {time.monotonic() - begin:.2f}s.", flush=True)
-    evidence = {"baseline": baseline}
+    baseline = eventually(lambda: login(state), 45)
+    baseline_elapsed = time.monotonic() - begin
+    if baseline_elapsed > 45:
+        raise RuntimeError("fresh identity and subscription checks did not stabilize within 45 seconds")
+    print(f"Fresh user and application sign-ins passed in {baseline_elapsed:.2f}s.", flush=True)
+    evidence = {"baseline": baseline, "baselineSeconds": round(baseline_elapsed, 2)}
 
     def verify_login(label, started, limit):
         observed = eventually(lambda: login(state), limit)

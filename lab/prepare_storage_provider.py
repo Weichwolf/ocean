@@ -12,7 +12,7 @@ sys.dont_write_bytecode = True
 from enrollment import publish
 from fencing import create_authority
 from region import ssh, upload
-from storage import FILES, POOL, command, private_file
+from storage import FILES, POOL, command, prepare_client_tools, private_file
 from verify_agent_package import INSTALL
 from verify_enrollment import wait_ready
 
@@ -20,8 +20,6 @@ WORKERS = ("farm-1-node-05", "farm-1-node-06")
 SERVICE = "ocean-storage-agent.service"
 CLIENT = "ocean-storage-worker"
 DEST = "/etc/ocean-agent"
-TOOLS = ("sudo apt-get update -qq && sudo env DEBIAN_FRONTEND=noninteractive apt-get install "
-         "-y -qq --no-install-recommends ceph-common cryptsetup-bin e2fsprogs && sudo apt-get clean")
 
 
 def prepare(state, package):
@@ -40,7 +38,7 @@ def prepare(state, package):
     payload = package.read_bytes()
 
     def provision(node):
-        ssh(state, node, TOOLS)
+        prepare_client_tools(state, node)
         ssh(state, node, INSTALL, payload)
         wait_ready(state, node)
         upload(state, node, {"storage.json": json.dumps(config).encode(), "ceph.conf": ceph, "ceph.key": keyring}, DEST, owner="root")

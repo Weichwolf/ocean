@@ -42,8 +42,9 @@ def prepare_slot(state, node, index, package, token):
     configure_slot_links(state, node, index)
 
 
-def configure_slot_links(state, node, index):
+def configure_slot_links(state, node, index, *, backend_octet=None):
     directory = "/opt/ocean-lab-https"
+    backend = index + 1 if backend_octet is None else backend_octet
     script = f"""#!/bin/sh
 set -eu
 if sudo ip -n {NAMESPACE} link show public0 >/dev/null 2>&1 &&
@@ -56,7 +57,7 @@ fi
 sudo ip netns add {NAMESPACE}
 sudo ip -n {NAMESPACE} link set lo up
 {macvlan(NAMESPACE, "customer0", "public0", public(index) + "/24", external_mac(index))}
-{macvlan(NAMESPACE, "work0", "backend0", f"10.89.1.{index + 1}/24")}
+{macvlan(NAMESPACE, "work0", "backend0", f"10.89.1.{backend}/24")}
 """
     unit = f"""[Unit]
 Wants=network-online.target

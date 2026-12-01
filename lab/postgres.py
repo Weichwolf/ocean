@@ -113,6 +113,12 @@ def sql(state, node, statements, database="postgres"):
     return ssh(state, node, command, statements.encode())
 
 
+def patroni_unit():
+    # Match the Debian unit, which lets Patroni stop its PostgreSQL children.
+    service = unit(f"/usr/bin/patroni {DEST}/patroni.secret", "postgres", after="network-online.target ocean-etcd.service")
+    return service.replace(b"\n[Service]\n", b"\n[Service]\nKillMode=process\n")
+
+
 def deploy(state):
     for node in NODES:
         ssh(state, node, "sudo systemctl is-active --quiet ocean-etcd.service")
@@ -134,7 +140,7 @@ def deploy(state):
         files = {
             "pki/postgres-ca.pem": database_ca[0].read_bytes(),
             "patroni.secret": json.dumps(node_config(name, address, passwords)).encode(),
-            "units/" + SERVICE: unit(f"/usr/bin/patroni {DEST}/patroni.secret", "postgres"),
+            "units/" + SERVICE: patroni_unit(),
             "99-ocean-watchdog.rules": (
                 'SUBSYSTEM=="watchdog", ATTR{identity}=="i6300ESB timer", '
                 'SYMLINK+="ocean-watchdog", OWNER="postgres", MODE="0600"\n'

@@ -3127,8 +3127,9 @@ under concurrent load. The preparer installs the pinned Azure CLI on the
 operator guest and configures the regional management stack, Keycloak,
 PostgreSQL, Ceph, Application Gateway, OCI Function registry, and independent
 telemetry store. It uses the existing approval and enrollment flow for
-the compute workers and ingress hosts. A local registry port can be
-assigned with `--registry-port`.
+the compute workers and ingress hosts. It expands the management and
+recovery boot disks to 8 GiB before installing the lab services. Assign
+a local registry port with `--registry-port`.
 
 ```sh
 make build deb-agent
@@ -3143,6 +3144,33 @@ OCEAN_E2E_PROFILE=development-load OCEAN_E2E_STATE="$OCEAN_LAB_STATE" \
 The profile runs on the development host using separate KVM guests and
 native services. Use the [development load acceptance protocol](../tests/e2e/protocol.md#development-platform-load)
 for the declared workload mix and limits.
+
+### Development platform resilience
+
+Use the same prepared `storage-ha` deployment and the rack development
+acceptance report. Both enrolled storage workers need two vCPUs. The
+smaller worker keeps its 1 GiB RAM profile and has enough placement
+capacity for a replacement writer if all three ACI instances and the
+Function are active on it. Use a freshly prepared state if the existing
+lab used a single vCPU for that worker. When reusing a state from a
+compatible checkout, stage the
+current Node.js fixture with `lab/prepare_functions.py --node-only` and
+the configured registry port. Use the baseline agent package when
+preparing the workload workers. Build the next agent package at a newer
+Debian package version. The probe installs it on one gateway at a time
+and waits for the full voter quorum before moving on.
+
+```sh
+make deb-agent DEB_VERSION="$NEXT_DEB_VERSION"
+OCEAN_E2E_PROFILE=development-resilience OCEAN_E2E_STATE="$OCEAN_LAB_STATE" \
+  OCEAN_E2E_ETCD_ARCHIVE="$OCEAN_ETCD_ARCHIVE" OCEAN_E2E_PACKAGE="$NEXT_AGENT_DEB" \
+  OCEAN_E2E_RACK_QUALIFICATION="$RACK_REPORT_DIRECTORY" \
+  go test -tags=e2e -count=1 -v -timeout=35m ./tests/e2e -run '^TestAcceptance$'
+```
+
+Use a newer package for each repeat or start from a fresh baseline
+state. See the [resilience acceptance protocol](../tests/e2e/protocol.md#development-platform-resilience)
+for fault timing and the external load assumptions.
 
 ### Regional observability
 

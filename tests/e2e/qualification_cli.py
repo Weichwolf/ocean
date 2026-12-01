@@ -147,6 +147,9 @@ def exercise(args):
         function = json.loads(args.function.read_text())
         if args.phase == "telemetry":
             return observe_telemetry(matrix, call, values, function, args.begin, args.end, args.minimum, args.limit)
+        if args.phase == "isolation":
+            check_isolation(matrix, record["foreign"], values, function)
+            return {"foreignReadsDenied": True, "azureCLI": contract.version["azure-cli"]}
 
         with ThreadPoolExecutor(max_workers=3) as pool:
             other = pool.submit(function_reads, matrix, function)
@@ -168,7 +171,7 @@ def main():
     for name in ("settings", "matrix", "fixture", "function"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--image")
-    parser.add_argument("--phase", required=True, choices=("stage", "create", "during", "telemetry", "cleanup"))
+    parser.add_argument("--phase", required=True, choices=("stage", "create", "during", "isolation", "telemetry", "cleanup"))
     parser.add_argument("--begin")
     parser.add_argument("--end")
     parser.add_argument("--minimum", type=int)

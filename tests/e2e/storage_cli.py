@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -63,8 +64,11 @@ def exercise(settings, matrix, fixture, program, phase, image):
             args = command_args(row, contract.version, **override)
             reply = subprocess.run(["az", *args], env=client.env, capture_output=True, text=True, timeout=90)
             if expected:
-                if reply.returncode == 0 or expected not in reply.stderr:
-                    raise RuntimeError(f"{label} did not report {expected}")
+                observed = set(re.findall(r"(?m)^Code:\s*([A-Za-z][A-Za-z0-9]+)\s*$", reply.stderr))
+                observed.update(re.findall(r"(?m)^ERROR:\s*\(([A-Za-z][A-Za-z0-9]+)\)", reply.stderr))
+                if reply.returncode == 0 or expected not in observed:
+                    outcome = "success" if reply.returncode == 0 else ", ".join(sorted(observed)) or f"exit {reply.returncode}"
+                    raise RuntimeError(f"{label} reported {outcome}; expected {expected}")
                 return None
             if reply.returncode:
                 message = next((line for line in reply.stderr.splitlines() if line.startswith(("Code:", "ERROR:"))), "")

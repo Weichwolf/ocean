@@ -13,7 +13,6 @@ overrides:
     vcpus: 1
   farm-1-node-05:
     memoryMiB: 1024
-    vcpus: 1
   farm-1-node-07:
     memoryMiB: 4096
     dataDiskMiB: 8192

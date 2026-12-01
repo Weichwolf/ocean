@@ -97,6 +97,7 @@ func (r *Region) HostContainerTasks(ctx context.Context, host string, certificat
 				return workload.Page{}, err
 			}
 			task.Container, task.RestartPolicy = &config.Properties.Containers[0].Properties, config.Properties.RestartPolicy
+			task.Recover = record.Desired == workload.Running && op.Status == arm.OperationSucceeded && task.RestartPolicy == "Always"
 			if config.Function != nil {
 				task.Function = &config.Function.Runtime
 			}

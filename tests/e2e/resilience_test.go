@@ -11,6 +11,13 @@ import (
 )
 
 func resilienceSteps(options labOptions) []harness.Step {
+	qualification := regional(options, "development-resilience", "verify_qualification_resilience.py", []string{"PROD-01"},
+		[]string{"qualification-resilience.json", "qualification-resilience-measurements.tsv", "storage-recovery-data.log"},
+		"--etcd-archive", options.backup, "--package", options.packageDeb, "--rack-report", options.rackQualification)
+	qualification.Timeout = 30 * time.Minute
+	qualification = requireFile(qualification, options.backup, "OCEAN_E2E_ETCD_ARCHIVE")
+	qualification = requireFile(qualification, options.packageDeb, "OCEAN_E2E_PACKAGE")
+	qualification = requireDirectory(qualification, options.rackQualification, "OCEAN_E2E_RACK_QUALIFICATION")
 	restore := regional(options, "independent-restore", "verify_storage_mounts.py", []string{"HA-04"},
 		[]string{"storage-recovery.json", "storage-recovery-data.log"}, "--observer", "farm-1-node-03", "--restore-from-backups", options.backup)
 	restore = requireFile(restore, options.backup, "OCEAN_E2E_ETCD_ARCHIVE")
@@ -58,6 +65,7 @@ func resilienceSteps(options labOptions) []harness.Step {
 	geoAutoscale.LabProfile = "geo-4x4"
 	geoAutoscale = requireFile(geoAutoscale, options.packageDeb, "OCEAN_E2E_PACKAGE")
 	return []harness.Step{
+		qualification,
 		regional(options, "local-replicas", "verify_replica_sets.py", []string{"SCALE-01", "HA-01"}, []string{"replica-sets.json"}),
 		regional(options, "partition-and-writer-fence", "verify_storage_mounts.py", []string{"HA-01", "HA-02"},
 			[]string{"storage-fencing.json"}, "--fence"),
