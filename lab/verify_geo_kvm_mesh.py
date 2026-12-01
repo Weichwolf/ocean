@@ -318,7 +318,7 @@ def verify(state, profile, *, configure=True):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", required=True, type=Path)
-    parser.add_argument("--profile", choices=("geo-4x3", "geo-4x4"), default="geo-4x4")
+    parser.add_argument("--profile", choices=("geo-4x3", "geo-4x4", "geo-recovery-4x4"), default="geo-4x4")
     args = parser.parse_args()
     state = args.state.resolve(strict=True)
     evidence = verify(state, PROFILES / f"{args.profile}.yaml")

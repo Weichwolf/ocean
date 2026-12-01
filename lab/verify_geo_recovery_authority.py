@@ -14,7 +14,7 @@ import shlex
 import tempfile
 import time
 
-from geo_kvm_mesh import node
+from geo_kvm_mesh import node, work
 from region import DEST, ROOT, ca, eventually, leaf, run, ssh, upload
 from verify_geo_quorums import EXPANDED
 from verify_lab_topology import LAB, require
@@ -40,7 +40,7 @@ def transient(state, guest, unit, args):
 
 
 class LabAuthority:
-    def __init__(self, state, pki, *, relayed_address=None):
+    def __init__(self, state, pki, *, relayed_address=None, workload_api=False):
         self.state = state
         self.id = "geo-recovery-" + secrets.token_hex(4)
         self.root = "/opt/ocean-" + self.id
@@ -52,6 +52,13 @@ class LabAuthority:
         self.request = ca(pki, "geo-request")
         self.pki = pki
         self.relayed_address = relayed_address
+        self.workload_api = workload_api
+
+    def api_address(self, farm):
+        return work(farm, 11) if self.workload_api else address(farm)
+
+    def origin(self, farm):
+        return f"https://{self.api_address(farm)}:32443"
 
     def start(self):
         for farm in FARMS:
@@ -78,7 +85,7 @@ class LabAuthority:
 
     def prepare(self, farm):
         address_san = "IP:" + address(farm)
-        server_san = address_san
+        server_san = "IP:" + self.api_address(farm)
         if farm == 2 and self.relayed_address:
             server_san += ",IP:" + self.relayed_address
         keys = {"peer": (self.peer, "serverAuth,clientAuth", address_san), "store": (self.client, "serverAuth", address_san),
@@ -93,7 +100,7 @@ class LabAuthority:
             identity = leaf(self.pki, name, authority, usage, subject)
             files.update({f"pki/{role}.{suffix}": identity[f"pki/{name}.{suffix}"] for suffix in ("pem", "key")})
         root = self.root + "/pki"
-        config = {"listenAddress": f"{address(farm)}:32443", "tls": {"certificateFile": root+"/server.pem", "keyFile": root+"/server.key",
+        config = {"listenAddress": f"{self.api_address(farm)}:32443", "tls": {"certificateFile": root+"/server.pem", "keyFile": root+"/server.key",
                   "clientCAFile": root+"/request-ca.pem"}, "etcd": {"endpoints": [endpoint(peer, 32379) for peer in FARMS],
                   "caFile": root+"/store-ca.pem", "certificateFile": root+"/reader.pem", "keyFile": root+"/reader.key"}}
         files.update({"config.json": json.dumps(config).encode(), "bin/ocean-geo-recovery": (ROOT / "bin/ocean-geo-recovery").read_bytes()})
@@ -113,7 +120,9 @@ class LabAuthority:
                    "--cert", f"{root}/{role}.pem", "--key", f"{root}/{role}.key", "-w", "\n%{http_code}", "-X", method]
         if body is not None:
             command.extend(["--data-binary", "@-"])
-        command.append(endpoint(server, 32443) + path)
+        if self.workload_api:
+            command.extend(["--interface", self.api_address(client)])
+        command.append(self.origin(server) + path)
         data, _, code = ssh(self.state, node(client, 1), shlex.join(command), body, timeout=15).rpartition(b"\n")
         return int(code), data
 

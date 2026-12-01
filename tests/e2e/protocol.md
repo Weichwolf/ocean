@@ -11,6 +11,7 @@ lab/
     scale-16.yaml
     geo-4x3.yaml
     geo-4x4.yaml
+    geo-recovery-4x4.yaml
 tests/e2e/
   protocol.md
   suite_test.go
@@ -46,6 +47,7 @@ Keep workload source and runtime configuration beside each Containerfile. Keep l
 | `geo-4x3` | Four independent KVM farms with native WireGuard pairing, routed TLS and origin farm failure |
 | `geo-4x4` | Repeat integrated mesh and service failure checks with four additional enrolled nodes |
 | `geo-continuity` | Repeat the customer and mesh faults before and after first-boot enrollment on the same four-farm lab |
+| `geo-site-recovery` | Recover an encrypted writer during complete farm loss while the surviving HTTPS edges serve both DNS client modes |
 | `farm-pairing` | Exercise authenticated farm pairs, allowed routes and path loss over native WireGuard with four local quorums |
 | `farm-routing` | Exercise BGP and BFD route failover and application traffic on both native WireGuard paths |
 | `geo-ingress` | Exercise both public HTTPS edges with fresh and cached DNS after one origin farm loses both WireGuard paths |
@@ -279,6 +281,37 @@ replacement write must survive unmount and reactivation. Testing includes
 the immutable snapshot, rejection of another host's certificate, and a
 second authority replica. The separate
 `PROFILE-05` case applies geo ingress, WAN partition and entire-site loss.
+
+### Geo site recovery
+
+Run `PROFILE-05` on the disposable `geo-recovery-4x4` topology with
+four regional quorums, the paired WireGuard mesh, and independent Ceph
+clusters in farms 1 and 2. The probe transfers the ciphertext over the
+workload mesh and stages it without the tenant key. A client in farm 4
+verifies the original writer over the mesh before fault injection.
+
+```sh
+OCEAN_E2E_PROFILE=geo-site-recovery OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  go test -tags=e2e -count=1 -v -timeout=18m ./tests/e2e -run '^TestAcceptance$'
+```
+
+The probe opens a WAN partition on both farm 1 gateway uplinks and
+verifies that all four regional quorums still serve local management.
+The original writer must still serve its local client and the isolated
+replacement must be denied activation.
+It then interlocks the original writer and powers off the rest of farm
+1, including all three regional voters and its entire Ceph cluster. The
+independent writer quorum in farms 2, 3, and 4 commits the replacement.
+Recovery requires the original record within 30 seconds of initiating
+the interlock, a checkpoint no more than 90 seconds old, and a new
+client write that survives remounting.
+
+Four external HTTPS probes run throughout both fault phases. One client
+per surviving edge refreshes authoritative DNS, and one retains the
+previously resolved address. Each logical request, including retries,
+has a four-second budget. The probe checks the withdrawn origin routes,
+the remaining management quorums, and identical durable pairing records
+after restoring the lab. [Lab preparation](../../lab/README.md#integrated-geo-site-recovery)
 
 ### Geo autoscaling
 

@@ -322,8 +322,12 @@ loss of an origin farm. The integrated KVM probe uses the actual regional
 quorums, WireGuard gateways and redundant authoritative DNS. Within each
 access farm, the surviving gateway takes over the stable HTTPS address
 after losing one node. The probe exercises customer TLS through that
-handoff, WAN path loss and complete loss of an origin farm. Geo-scaling
-acceptance runs on the same topology. Rack provisioning
+handoff, WAN path loss and complete loss of an origin farm. The site recovery
+profile adds two independent three-replica Ceph clusters to this topology.
+It transfers a checkpoint over WireGuard and recovers a single writable
+volume while the HTTPS edges continue serving clients through the partition
+and the subsequent origin site shutdown. Geo-scaling acceptance exercises
+the same four-farm mesh. Rack provisioning
 adds a trusted hardware inventory, out-of-band management and unattended
 Debian installation to the demonstrated first-boot enrollment path. The
 [rack inventory preflight](lab/README.md#rack-inventory-preflight) checks

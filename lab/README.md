@@ -464,6 +464,35 @@ with the same ID after retiring the old writer. Keep the guard in place
 until recovery and retirement are complete.
 [Writer recovery acceptance protocol](../tests/e2e/protocol.md#interlocked-geo-writer-recovery)
 
+### Integrated geo site recovery
+
+Start a fresh `geo-recovery-4x4` lab with `ocean-lab`. Deploy the
+regional management stack to each of its four farms using `lab/region.py`
+and the pinned etcd archive. The profile allocates a dedicated Ceph data
+disk to the first three nodes of farms 1 and 2. Provision the two
+clusters with `lab/storage.py`. Install `ceph-common`, `cryptsetup-bin`,
+and `e2fsprogs` on both fourth nodes. The probe configures those workers
+with the corresponding lab Ceph identity and workload routes.
+
+```sh
+make build
+bin/ocean-lab up -state "$OCEAN_LAB_STATE" -profile lab/profiles/geo-recovery-4x4.yaml -image "$OCEAN_LAB_IMAGE"
+for farm in 1 2 3 4; do
+  python3 -B lab/region.py --state "$OCEAN_LAB_STATE" --etcd-archive "$OCEAN_ETCD_ARCHIVE" --farm "$farm"
+done
+for farm in 1 2; do
+  python3 -B lab/storage.py --state "$OCEAN_LAB_STATE" --farm "$farm"
+  bin/ocean-lab ssh -state "$OCEAN_LAB_STATE" "farm-$farm-node-04" -- \
+    'sudo apt-get update && sudo apt-get install -y ceph-common cryptsetup-bin e2fsprogs'
+done
+python3 -B lab/verify_geo_kvm_mesh.py --state "$OCEAN_LAB_STATE" --profile geo-recovery-4x4
+```
+
+The mesh preparer brings up the two WireGuard paths and the HTTPS edges.
+The recovery probe runs on that same state directory and returns the
+interlocked origin to service after cleaning up the test workload.
+[Site recovery acceptance protocol](../tests/e2e/protocol.md#geo-site-recovery)
+
 ## Regional management stack
 
 Build the binaries and start a fresh `single-farm-3` lab as shown above. Obtain the [etcd v3.6.17 Linux AMD64 archive](https://github.com/etcd-io/etcd/releases/tag/v3.6.17). The deploy script checks its SHA-256 before installing the binaries. Run the deploy and fault checks locally on the Debian host.
