@@ -40,7 +40,7 @@ def transient(state, guest, unit, args):
 
 
 class LabAuthority:
-    def __init__(self, state, pki):
+    def __init__(self, state, pki, *, relayed_address=None):
         self.state = state
         self.id = "geo-recovery-" + secrets.token_hex(4)
         self.root = "/opt/ocean-" + self.id
@@ -51,6 +51,7 @@ class LabAuthority:
         self.client = ca(pki, "geo-store")
         self.request = ca(pki, "geo-request")
         self.pki = pki
+        self.relayed_address = relayed_address
 
     def start(self):
         for farm in FARMS:
@@ -77,8 +78,11 @@ class LabAuthority:
 
     def prepare(self, farm):
         address_san = "IP:" + address(farm)
+        server_san = address_san
+        if farm == 2 and self.relayed_address:
+            server_san += ",IP:" + self.relayed_address
         keys = {"peer": (self.peer, "serverAuth,clientAuth", address_san), "store": (self.client, "serverAuth", address_san),
-                "reader": (self.client, "clientAuth", ""), "server": (self.request, "serverAuth", address_san),
+                "reader": (self.client, "clientAuth", ""), "server": (self.request, "serverAuth", server_san),
                 "farm": (self.request, "clientAuth", f"URI:spiffe://ocean/farms/farm-{farm}")}
         if farm == 2:
             keys["admin"] = (self.request, "clientAuth", "URI:spiffe://ocean/geo-recovery/admin")

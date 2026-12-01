@@ -24,6 +24,8 @@ type labOptions struct {
 	small       string
 	scale       string
 	geo         string
+	geoSource   string
+	geoTarget   string
 	geoTopology string
 	domain      string
 	domainImage string
@@ -259,6 +261,8 @@ func configureLab(root, profile string) labOptions {
 		regional: localPath(root, envOr("OCEAN_E2E_STATE", os.Getenv("LAB_STATE"))),
 		small:    localPath(root, os.Getenv("OCEAN_E2E_SMALL_STATE")), scale: localPath(root, os.Getenv("OCEAN_E2E_SCALE_STATE")),
 		geo: localPath(root, os.Getenv("OCEAN_E2E_GEO_STATE")), geoTopology: "geo-4x4",
+		geoSource:  localPath(root, os.Getenv("OCEAN_E2E_GEO_SOURCE_STORAGE")),
+		geoTarget:  localPath(root, os.Getenv("OCEAN_E2E_GEO_TARGET_STORAGE")),
 		packageDeb: localPath(root, os.Getenv("OCEAN_E2E_PACKAGE")), backup: localPath(root, os.Getenv("OCEAN_E2E_ETCD_ARCHIVE")),
 		domain: localPath(root, os.Getenv("OCEAN_E2E_DOMAIN_STATE")), domainImage: localPath(root, os.Getenv("OCEAN_E2E_DEBIAN_IMAGE")),
 		ipsec:      localPath(root, os.Getenv("OCEAN_E2E_IPSEC_LAB_STATE")),
@@ -323,6 +327,8 @@ func selectCases(t *testing.T, profile string, catalog []harness.Case, explicit 
 		available = func(c harness.Case) bool { return c.ID == "FED-07" }
 	case "geo-recovery-authority":
 		available = func(c harness.Case) bool { return c.ID == "FED-08" }
+	case "geo-checkpoint":
+		available = func(c harness.Case) bool { return c.ID == "FED-09" }
 	case "geo-autoscale":
 		available = func(c harness.Case) bool { return c.ID == "PROFILE-06" }
 	case "ipsec-gateway":
@@ -464,6 +470,16 @@ func requireFile(step harness.Step, path, variable string) harness.Step {
 		return step
 	}
 	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		step.BlockedReason = "Provide " + variable + " for this probe."
+	}
+	return step
+}
+
+func requireDirectory(step harness.Step, path, variable string) harness.Step {
+	if step.BlockedReason != "" {
+		return step
+	}
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
 		step.BlockedReason = "Provide " + variable + " for this probe."
 	}
 	return step

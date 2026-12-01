@@ -84,6 +84,7 @@ type Checkpoint struct {
 	Image       string    `json:"imageId"`
 	Snapshot    string    `json:"snapshotId"`
 	SHA256      string    `json:"encryptedSHA256"`
+	Bytes       int64     `json:"encryptedBytes,omitempty"`
 	CapturedAt  time.Time `json:"capturedAt"`
 }
 
@@ -134,6 +135,7 @@ func verifyTransfer(current record, request Transfer, now time.Time) (Checkpoint
 	maxDataLoss := time.Duration(current.Policy.MaxDataLossSecs) * time.Second
 	if err != nil || point.Volume != current.State.Volume || point.Epoch != current.State.Epoch || point.Source != previous || point.Replacement != next ||
 		!storage.ValidID(point.Image) || !storage.ValidID(point.Snapshot) || !validDigest(point.SHA256) || point.CapturedAt.IsZero() ||
+		(point.Bytes != 0 && !validReplicaSize(point.Bytes)) ||
 		point.CapturedAt.After(proof.ObservedAt) || proof.ObservedAt.Sub(point.CapturedAt) > maxDataLoss {
 		return Checkpoint{}, ErrProof
 	}

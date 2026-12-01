@@ -38,6 +38,11 @@ func resilienceSteps(options labOptions) []harness.Step {
 	geoRecovery := probe("geo-recovery-authority", options.geo, "OCEAN_E2E_GEO_STATE", "verify_geo_recovery_authority.py",
 		[]string{"FED-08"}, []string{"geo-recovery-authority.json"})
 	geoRecovery.LabProfile = "geo-4x4"
+	geoCheckpoint := probe("geo-checkpoint", options.geo, "OCEAN_E2E_GEO_STATE", "verify_geo_checkpoint.py",
+		[]string{"FED-09"}, []string{"geo-checkpoint.json", "geo-checkpoint-measurements.tsv"},
+		"--source-storage", options.geoSource, "--target-storage", options.geoTarget)
+	geoCheckpoint = requireDirectory(geoCheckpoint, options.geoSource, "OCEAN_E2E_GEO_SOURCE_STORAGE")
+	geoCheckpoint = requireDirectory(geoCheckpoint, options.geoTarget, "OCEAN_E2E_GEO_TARGET_STORAGE")
 	geoAutoscale := probe("geo-autoscale", options.geo, "OCEAN_E2E_GEO_STATE", "verify_geo_autoscale.py",
 		[]string{"PROFILE-06"}, []string{"geo-autoscale.json"}, "--package", options.packageDeb)
 	geoAutoscale.LabProfile = "geo-4x4"
@@ -58,6 +63,7 @@ func resilienceSteps(options labOptions) []harness.Step {
 		geoPlacement,
 		geoARM,
 		geoRecovery,
+		geoCheckpoint,
 		geoAutoscale,
 	}
 }
