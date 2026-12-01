@@ -465,8 +465,11 @@ for up to 20 seconds when ARM reports temporary capacity or service
 unavailability. The probe requires the canary to run and release its
 reservation after deletion within the management quorum phase bounds.
 
-The rolling phase upgrades the Debian agent on each gateway in turn and
-verifies its new boot ID, enrollment health, surviving management,
+The rolling phase upgrades the Debian agent on each gateway in turn.
+If the gateway hosts the PostgreSQL primary, Patroni hands the role to
+its synchronous standby. Keycloak and the local database then stop while
+etcd and the network are available. The probe verifies the new boot ID,
+enrollment health, surviving management,
 workload and fixed-egress paths, and a healthy quorum before continuing.
 The report also records the `PROD-03` first boot and disk reboot timings
 and verifies the rejected unidentified host.

@@ -11,8 +11,8 @@ import shlex
 from threading import Barrier
 import time
 
-from keycloak import REPLICAS, provider_health
-from postgres import primary
+from keycloak import REPLICAS, SERVICE as IDENTITY_SERVICE, provider_health
+from postgres import DEST as DATABASE_DIRECTORY, SERVICE as DATABASE_SERVICE, cluster_health, primary, sql
 from prepare_application_gateway import NAMESPACE
 from qualification_external import configure as configure_external, fail_dns, fail_uplink, rejoin, request
 from region import NODES, OPERATOR, ROOT, etcdctl, eventually, run, ssh
@@ -133,6 +133,37 @@ def identity_members_ready(state):
         provider_health(state, node)
 
 
+def drain_identity(state, node):
+    observer = next(reversed(NODES))
+    leader = primary(state, observer)
+    if leader == node:
+        def synchronous_standby():
+            synchronous = sql(state, node, "SELECT application_name FROM pg_stat_replication WHERE sync_state = 'sync';").decode().splitlines()
+            require(len(synchronous) == 1 and synchronous[0] in NODES and synchronous[0] != node,
+                    "rolling maintenance requires a synchronous PostgreSQL handover target")
+            target = synchronous[0]
+            cluster_health(state, observer, target, "sync")
+            return target
+
+        target = eventually(synchronous_standby, 20)
+        command = shlex.join(["sudo", "-u", "postgres", "patronictl", "-c", f"{DATABASE_DIRECTORY}/patroni.secret",
+                              "switchover", "identity", "--leader", node, "--candidate", target, "--force"])
+        ssh(state, node, command, timeout=35)
+        eventually(lambda: require(primary(state, observer) == target, "the standby did not take the PostgreSQL leader lock"), 20)
+        leader = target
+    # The database process can consult its DCS before the reboot shuts down
+    # networking and stops the local etcd member.
+    try:
+        ssh(state, node, f"sudo systemctl stop {IDENTITY_SERVICE}", timeout=25)
+        ssh(state, node, f"sudo systemctl stop {DATABASE_SERVICE}", timeout=30)
+        sql(state, leader, "SELECT 1;")
+        ssh(state, node, "sudo systemctl reboot --no-block", timeout=10)
+    except Exception:
+        ssh(state, node, f"sudo systemctl start --no-block {DATABASE_SERVICE} {IDENTITY_SERVICE}", timeout=10)
+        raise
+    return leader
+
+
 def rolling(fixture, fixed, package, limits):
     state = fixture.state
     version = run(["dpkg-deb", "-f", package, "Version"]).decode().strip()
@@ -148,7 +179,7 @@ def rolling(fixture, fixed, package, limits):
         started = time.monotonic()
         ssh(state, node, INSTALL, payload, timeout=120)
         require(package_version(state, node) == version, "the validated agent package was not installed")
-        ssh(state, node, "sudo systemctl reboot --no-block", timeout=10)
+        database_primary = drain_identity(state, node)
         for survivor in NODES:
             if survivor != node:
                 require(powered_on(state, survivor), "rolling maintenance stopped a second member")
@@ -163,7 +194,8 @@ def rolling(fixture, fixed, package, limits):
         rejoin(fixture, fixed, (node,))
         elapsed = round((time.monotonic() - started)*1000)
         assert_elapsed(elapsed, limits["maintenanceNodeMilliseconds"], node)
-        evidence.append({"node": node, "priorVersion": old_version, "version": version, "rebootVerified": True, "recoveredMs": elapsed})
+        evidence.append({"node": node, "priorVersion": old_version, "version": version, "rebootVerified": True,
+                         "databasePrimaryDuringReboot": database_primary, "recoveredMs": elapsed})
     return evidence
 
 
