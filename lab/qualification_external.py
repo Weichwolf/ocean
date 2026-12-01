@@ -37,6 +37,7 @@ def configure(fixture):
     fixed = fixture.function("egress")["fixedIPv4"]
     state = fixture.state
     try:
+        clean_egress(state)
         configure_slot_links(state, GATEWAYS[0], 0, backend_octet=3)
         prepare_source(state)
         rejoin(fixture, fixed)
