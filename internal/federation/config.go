@@ -14,9 +14,10 @@ import (
 
 type Config struct {
 	config.Server
-	Policy     Policy           `json:"policy"`
-	Path       string           `json:"path"`
-	DNSServers []netip.AddrPort `json:"dnsServers,omitempty"`
+	Policy          Policy                    `json:"policy"`
+	Path            string                    `json:"path"`
+	DNSServers      []netip.AddrPort          `json:"dnsServers,omitempty"`
+	PlacementGrants map[string]PlacementGrant `json:"placementGrants,omitempty"`
 }
 
 type Policy struct {
@@ -53,6 +54,9 @@ func validate(cfg Config) (Config, error) {
 	}
 	cfg.Policy, err = canonicalPolicy(cfg.Policy, listener.Addr().IsLoopback())
 	if err != nil {
+		return Config{}, err
+	}
+	if err := validatePlacementGrants(cfg); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil

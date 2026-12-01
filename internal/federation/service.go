@@ -27,6 +27,7 @@ const endpoint = "/ocean/federation/v1/pairings/"
 type Service struct {
 	cfg     Config
 	policy  string
+	grants  string
 	client  *clientv3.Client
 	region  string
 	root    string
@@ -65,8 +66,16 @@ func Open(cfg Config, client *clientv3.Client) (*Service, error) {
 		return nil, err
 	}
 	region := "/ocean/v1/regions/" + cfg.Policy.Farm
+	var grants string
+	if len(cfg.PlacementGrants) > 0 {
+		data, err := json.Marshal(cfg.PlacementGrants)
+		if err != nil {
+			return nil, fmt.Errorf("encode placement grants: %w", err)
+		}
+		grants = string(data)
+	}
 	resolvers := discoveryResolvers(cfg.DNSServers)
-	s := &Service{cfg: cfg, policy: string(policy), client: client, region: region, root: region + "/federation",
+	s := &Service{cfg: cfg, policy: string(policy), grants: grants, client: client, region: region, root: region + "/federation",
 		remotes: make(map[string]*http.Client, len(cfg.Policy.Peers))}
 	for farm, peer := range cfg.Policy.Peers {
 		s.remotes[farm] = &http.Client{Timeout: 5 * time.Second,
@@ -99,15 +108,23 @@ func verifiedFarm(state tls.ConnectionState, farm string) bool {
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+endpoint+"{farm}", s.receive)
+	if s.grants != "" {
+		mux.HandleFunc("PUT /ocean/federation/v1/placements/{farm}/{placement}", s.putPlacement)
+		mux.HandleFunc("GET /ocean/federation/v1/placements/{farm}/{placement}", s.getPlacement)
+	}
 	return mux
+}
+
+func (s *Service) authorizedPeer(r *http.Request, farm string) bool {
+	peer, approved := s.cfg.Policy.Peers[farm]
+	source, sourceErr := netip.ParseAddrPort(r.RemoteAddr)
+	return approved && sourceErr == nil && source.Addr().Unmap() == peer.Paths[s.cfg.Path].Addr() &&
+		r.TLS != nil && verifiedFarm(*r.TLS, farm)
 }
 
 func (s *Service) receive(w http.ResponseWriter, r *http.Request) {
 	farm := r.PathValue("farm")
-	peer, approved := s.cfg.Policy.Peers[farm]
-	source, sourceErr := netip.ParseAddrPort(r.RemoteAddr)
-	if !approved || sourceErr != nil || source.Addr().Unmap() != peer.Paths[s.cfg.Path].Addr() ||
-		r.TLS == nil || !verifiedFarm(*r.TLS, farm) {
+	if !s.authorizedPeer(r, farm) {
 		http.Error(w, "farm or transport path is not approved", http.StatusForbidden)
 		return
 	}

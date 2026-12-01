@@ -287,9 +287,13 @@ the transport and restricts routed prefixes. BFD withdraws failed
 reachability, and the fabric uses the surviving path without moving the
 workload address. [Routed fabric configuration](lab/README.md#routed-fabric-and-gateway-failover)
 
-Geo placement and autoscaling require tenant authorization and per-farm
-capacity. Stateful takeover requires an acceptable recovery point and
-confirmed fencing before ownership moves.
+The stateless target admission path binds a home subscription to a
+locally approved template, subnet and replica limit. Both gateways use
+the same regional quota transaction. The workload controller holds one
+regional reservation across standby and activation and defers changes
+while the home authority is unreachable. The geo scaling profile also
+requires home-side scheduling across approved target capacities. Stateful takeover requires an
+acceptable recovery point and confirmed fencing before ownership moves.
 
 The KVM lab runs four separate three-voter regional quorums and adds a
 compute-only node per farm through first-boot certificate enrollment. The

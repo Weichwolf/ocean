@@ -2,7 +2,10 @@ package controlplane
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 
+	"github.com/Weichwolf/ocean/internal/arm"
 	"github.com/Weichwolf/ocean/internal/config"
 	"github.com/Weichwolf/ocean/internal/federation"
 	"github.com/Weichwolf/ocean/internal/service"
@@ -19,6 +22,13 @@ func LoadFederation(path string) (config.Server, service.Hooks, error) {
 	settings, err := config.Load(path, federationSettings{})
 	if err != nil {
 		return config.Server{}, service.Hooks{}, err
+	}
+	for name, grant := range settings.PlacementGrants {
+		scope := arm.SubscriptionScope{TenantID: grant.TargetTenant, SubscriptionID: grant.TargetSubscription}
+		vnet, _, ok := arm.SubnetParent(scope, grant.Subnet)
+		if !ok || !strings.EqualFold(vnet.Group, grant.ResourceGroup) {
+			return config.Server{}, service.Hooks{}, fmt.Errorf("placement grant %q requires a subnet in the delegated resource group", name)
+		}
 	}
 	connection, err := settings.Etcd.clientConfig()
 	if err != nil {

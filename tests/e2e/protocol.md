@@ -49,6 +49,7 @@ Keep workload source and runtime configuration beside each Containerfile. Keep l
 | `farm-routing` | Exercise BGP and BFD route failover and application traffic on both native WireGuard paths |
 | `geo-ingress` | Exercise both public HTTPS edges with fresh and cached DNS after one origin farm loses both WireGuard paths |
 | `geo-kvm-quorums` | Expand four independent three-voter KVM farms by enrolling a fourth worker and verify management gateway recovery |
+| `geo-placement` | Verify stateless target admission, cold reservations, activation and partition behavior over the paired KVM mesh |
 | `ipsec-gateway` | Check IKEv2 peer authentication, routed traffic, forwarding expiry, and cleanup in a disposable Debian KVM guest |
 | `ipsec-control` | Check regional VPN reservations, assignment authorization, status freshness, and teardown against real etcd |
 | `ipsec-profile` | Create and remove VPN resources with stock Azure CLI and verify the installed gateway worker against a native strongSwan peer |
@@ -148,6 +149,27 @@ during shutdown. The recovery interval starts when the final guest
 stops. Surviving farm management, unreachable route
 installation, restored origin health and unchanged pair records have
 separate assertions. [Lab preparation](../../lab/README.md#integrated-kvm-mesh-and-origin-failover)
+
+### Federated target placement
+
+`FED-06` uses the paired `geo-4x4` topology with the enrolled fourth node
+in farm 2. Its target grant binds a pinned HTTP image to a fixture tenant,
+subscription and delegated private subnet. Run it in a disposable lab.
+
+```sh
+OCEAN_E2E_PROFILE=geo-placement OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+The two gateway paths race placement against one shared quota slot. The
+winning reservation is promoted to a live rootless Podman workload and
+probed from another guest. To test the authority check, the probe blocks
+the target's outbound federation heartbeats to the home farm while
+preserving inbound mTLS and workload traffic. After leases expire, the
+authenticated retirement request receives HTTP 503 and the HTTP fixture
+continues serving. The probe restores heartbeats, retires the allocation
+and exercises the recovered quota. The scaling-policy API and automatic
+multi-farm reconciliation are qualified separately by `PROFILE-06`.
 
 ### Other profile probes
 

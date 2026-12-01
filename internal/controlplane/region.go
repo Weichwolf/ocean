@@ -149,6 +149,7 @@ func Load(path string) (config.Server, service.Hooks, error) {
 			hooks.Reconcile = func(ctx context.Context, logger *slog.Logger) {
 				if region.workloads != nil {
 					go region.reconcileReplicaSets(ctx, logger)
+					go region.reconcileFederatedPlacements(ctx, logger)
 				}
 				if cfg.Region.FunctionSCMDomain != "" {
 					go region.reconcileFunctionPackageStages(ctx, logger)

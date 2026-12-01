@@ -36,19 +36,25 @@ func (s *Service) Bootstrap(ctx context.Context) error {
 		clientv3.Compare(clientv3.Version(s.region+"/metadata"), ">", 0)).
 		Then(clientv3.OpPut(key, s.policy)).
 		Else(clientv3.OpGet(key), clientv3.OpGet(s.region+"/metadata", clientv3.WithCountOnly())).Commit()
-	if err != nil || result.Succeeded {
+	if err != nil {
 		return err
 	}
-	stored := result.Responses[0].GetResponseRange().Kvs
-	if len(stored) != 1 || string(stored[0].Value) != s.policy || result.Responses[1].GetResponseRange().Count != 1 {
-		return errors.New("local farm metadata or federation policy differs from the configured farm")
+	if !result.Succeeded {
+		stored := result.Responses[0].GetResponseRange().Kvs
+		if len(stored) != 1 || string(stored[0].Value) != s.policy || result.Responses[1].GetResponseRange().Count != 1 {
+			return errors.New("local farm metadata or federation policy differs from the configured farm")
+		}
 	}
-	return nil
+	return s.bootstrapPlacementGrants(ctx)
 }
 
 func (s *Service) Ready(ctx context.Context) error {
-	result, err := s.client.Txn(ctx).If(clientv3.Compare(clientv3.Value(s.root+"/policy"), "=", s.policy),
-		clientv3.Compare(clientv3.Version(s.region+"/metadata"), ">", 0)).Commit()
+	guards := []clientv3.Cmp{clientv3.Compare(clientv3.Value(s.root+"/policy"), "=", s.policy),
+		clientv3.Compare(clientv3.Version(s.region+"/metadata"), ">", 0)}
+	if s.grants != "" {
+		guards = append(guards, clientv3.Compare(clientv3.Value(PlacementGrantsKey(s.region)), "=", s.grants))
+	}
+	result, err := s.client.Txn(ctx).If(guards...).Commit()
 	if err != nil {
 		return err
 	}

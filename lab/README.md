@@ -279,6 +279,32 @@ connection after origin farm loss for each cached and fresh DNS address.
 Recovery of a cached address after loss of its edge requires address failover
 at the public routing layer. [Acceptance protocol](../tests/e2e/protocol.md#geo-https-ingress) · [HAProxy configuration reference](https://docs.haproxy.org/3.0/configuration.html)
 
+### Federated target admission
+
+On both target gateways, configure identical `placementGrants`. Each
+grant maps one approved home farm, tenant and subscription to a local
+tenant, subscription, resource group and delegated container subnet.
+Its `prefix` must be covered by a target export. Set `limit` to the
+number of slots the home subscription may reserve on this target. The
+`container` template specifies a digest-pinned image, its single port
+and its CPU and memory requests. Install the local workload scheduler
+and qualify the delegated subnet before enabling a grant. The catalogue
+is bound to the target quorum and compared at startup.
+
+The home authority uses the peer mTLS endpoint
+`/ocean/federation/v1/placements/<home-farm>/<32-hex-allocation-id>`.
+`PUT` accepts the grant name, home tenant and subscription, a positive
+generation and an intent of `Standby`, `Active` or `Retire`. `GET`
+returns the current intent generation and provisioning state. The
+target accepts a retry of the same intent and rejects stale generations
+or changes of grant. A standby reserves host capacity and tenant quota
+without serving traffic. Activation uses the same regional allocation
+and publishes its private endpoint after the worker reports readiness.
+Retirement returns quota after workload removal and retains a terminal
+record to reject delayed activation requests. A loss of both authority
+leases holds existing workloads and quota until federation recovers.
+[Target placement protocol](../tests/e2e/protocol.md#federated-target-placement)
+
 ## Regional management stack
 
 Build the binaries and start a fresh `single-farm-3` lab as shown above. Obtain the [etcd v3.6.17 Linux AMD64 archive](https://github.com/etcd-io/etcd/releases/tag/v3.6.17). The deploy script checks its SHA-256 before installing the binaries. Run the deploy and fault checks locally on the Debian host.
