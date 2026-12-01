@@ -21,7 +21,7 @@ NETWORK = {"privateFabric": "work0", "publicFabric": "work0", "publicPrefixes": 
            "internetPrefixes": ["198.51.100.0/24"]}
 
 
-def prepare(state, package, selected=()):
+def prepare(state, package, selected=(), *, quota=None):
     key = state / "enrollment-pki/workload-secrets.key"
     if not key.exists():
         fd = os.open(key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -38,7 +38,8 @@ def prepare(state, package, selected=()):
         nodes = list(selected)
     if not nodes:
         raise RuntimeError("the lab has no enrolled compute nodes")
-    publish(state, workloads={"defaultPlacement": {"pools": ["lab-default"], "quota": {"cpuMillis": 1000, "memoryMiB": 416}}},
+    quota = quota or {"cpuMillis": 1000, "memoryMiB": 416}
+    publish(state, workloads={"defaultPlacement": {"pools": ["lab-default"], "quota": quota}},
             workload_key=key)
     payload = package.read_bytes()
 

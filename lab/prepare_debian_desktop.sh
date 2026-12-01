@@ -6,7 +6,7 @@ test "$(id -u)" -eq 0
 getent passwd debian >/dev/null
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install \
-    xrdp xorgxrdp openbox xterm dbus-x11 adcli sssd-ad sssd-tools smbclient krb5-user
+    xrdp xorgxrdp openbox xterm dbus-x11 adcli sssd-ad sssd-tools libnss-sss libpam-sss smbclient krb5-user bind9-dnsutils
 
 cat >/etc/systemd/network/05-ocean-guest.network <<'EOF'
 [Match]

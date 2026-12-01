@@ -1,0 +1,31 @@
+{
+  "tenantBootstrapMilliseconds": 120000,
+  "directoryReadyMilliseconds": 180000,
+  "debianJoinMilliseconds": 180000,
+  "serverCoreVMReadyMilliseconds": 900000,
+  "serverCoreProbeReadyMilliseconds": 480000,
+  "serverCoreJoinMilliseconds": 240000,
+  "desktopVMReadyMilliseconds": 480000,
+  "desktopJoinMilliseconds": 180000,
+  "webApplicationPublishMilliseconds": 150000,
+  "webBrowserLoginMilliseconds": 55000,
+  "webKerberosLoginMilliseconds": 45000,
+  "smbPublicationMilliseconds": 120000,
+  "smbGrantProbeMilliseconds": 30000,
+  "desktopInteractiveMilliseconds": 18000,
+  "liveAccessMilliseconds": {"web": 20000, "rdp": 35000, "smb": 25000},
+  "recoveryMilliseconds": {
+    "directory": 25000,
+    "gateway": 20000,
+    "fileService": 40000,
+    "hostRecovery": 180000,
+    "reconnect": 18000,
+    "concurrent": {
+      "directory": {"web": 4000, "smb": 4000},
+      "gateway": {"web": 20000, "smb": 4000},
+      "fileService": {"web": 4000, "smb": 40000},
+      "vmHost": {"web": 4000, "smb": 6000}
+    }
+  },
+  "cleanupMilliseconds": 150000
+}

@@ -15,7 +15,7 @@ from region import DEFAULT_FARM, DEST, NODES, ROOT, ca, leaf, ssh, upload
 from verify_operations import wait_api
 
 
-def approval(state, node, *, mac=None, address=None, profile="identity-support", roles=None, farm=DEFAULT_FARM):
+def approval(state, node, *, mac=None, address=None, profile="identity-support", roles=None, require_kvm=None, farm=DEFAULT_FARM):
     directory = state / farm.enrollment_dir
     directory.mkdir(mode=0o700, exist_ok=True)
     credential = directory / f"{node}.secret"
@@ -31,12 +31,15 @@ def approval(state, node, *, mac=None, address=None, profile="identity-support",
         now = datetime.datetime.now(datetime.timezone.utc)
         data = {"hosts": [{"hostId": node, "mac": mac, "address": address, "profile": profile,
                            "cell": "cell-1", "pool": "lab-default", "roles": roles or ["compute"], "minimumCPU": 1,
-                           "minimumMemoryMiB": 768, "requireKVM": False,
+                           "minimumMemoryMiB": 768, "requireKVM": bool(require_kvm),
                            "tokenSHA256": hashlib.sha256(credential.read_bytes()).hexdigest(),
                            "expiresAt": (now + datetime.timedelta(minutes=30)).isoformat()}]}
         inventory.write_text(json.dumps(data) + "\n")
-    elif roles is not None and json.loads(inventory.read_text())["hosts"][0]["roles"] != roles:
-        raise RuntimeError(f"{node} already has a different approved role profile")
+    else:
+        saved = json.loads(inventory.read_text())["hosts"][0]
+        if (roles is not None and saved["roles"] != roles or
+                require_kvm is not None and saved["requireKVM"] != require_kvm):
+            raise RuntimeError(f"{node} already has a different approved host profile")
     return directory, credential, inventory
 
 

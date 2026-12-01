@@ -95,6 +95,8 @@ class AzureCLI:
         if reject or result.returncode != 0:
             code = re.search(r"(?m)^(?:Code:\s*|ERROR:\s*\()([A-Za-z][A-Za-z0-9]+)", result.stderr)
             diagnostic = f", ARM code {code[1]}" if code else ""
+            if not code and "the tenant directory is processing another Graph request" in result.stderr:
+                diagnostic = ", Graph code TooManyRequests"
             raise RuntimeError(f"unexpected response for az {args[0]} {args[1]} (exit {result.returncode}{diagnostic})")
         return result.stdout
 

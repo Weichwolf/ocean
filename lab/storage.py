@@ -203,7 +203,7 @@ def pool_ready(state, cluster=DEFAULT):
     return report
 
 
-def prepare(state, install, cluster=DEFAULT):
+def prepare(state, install, cluster=DEFAULT, *, install_timeout=180):
     machines = json.loads((state / "state.json").read_text())["machines"]
     capacities = {machine["guest"]["name"]: machine["guest"]["resources"].get("dataDiskMiB") for machine in machines}
     if any(type(capacities.get(node)) is not int or capacities[node] <= 0 for node in cluster.nodes):
@@ -212,7 +212,7 @@ def prepare(state, install, cluster=DEFAULT):
         for node in cluster.nodes:
             eventually(lambda: ssh(state, node, f"test -b {DEVICE}"), 60)
         if install:
-            list(pool.map(lambda node: ssh(state, node, INSTALL), cluster.nodes))
+            list(pool.map(lambda node: ssh(state, node, INSTALL, timeout=install_timeout), cluster.nodes))
         fsid, material = boot_material(state, cluster)
         list(pool.map(lambda node: prepare_monitor(state, node, material), cluster.nodes))
         peers = eventually(lambda: quorum(state, cluster), 80)
