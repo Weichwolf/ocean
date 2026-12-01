@@ -38,6 +38,7 @@ umask 077
 identity=$1
 writer=$2
 authority=$3
+host=$4
 if net ads testjoin -S "$writer" >/dev/null 2>&1; then exit 0; fi
 private=$(mktemp -d /run/ocean-workplace-smb-XXXXXX)
 trap 'rm -r -- "$private"' EXIT
@@ -47,7 +48,7 @@ printf '%s\n' '[libdefaults]' "default_realm = $realm" 'rdns = false' 'dns_looku
     '[realms]' "$realm = {" "kdc = $authority" '}' > "$KRB5_CONFIG"
 export KRB5CCNAME="FILE:$private/join"
 kinit "$identity"
-net ads join -S "$writer" --option="password server=$writer" --no-dns-updates \
+net ads join -S "$writer" --option="password server=$writer" --option="dns hostname=$host" --no-dns-updates \
     --use-kerberos=required --use-krb5-ccache="$KRB5CCNAME"
 kdestroy
 unset KRB5CCNAME
@@ -123,6 +124,10 @@ def prepare(state):
                 f"[realms]\n {realm} = {{\n" + "".join(f"  kdc = {peer['dnsName']}\n" for peer in scope["controllers"]) + " }\n")
     upload(state, node, {"smb-krb5.conf": kerberos.encode(), "smb-member.json": json.dumps(membership).encode(),
                          "bin/ocean-smb-member": (ROOT / "bin/ocean-smb-member").read_bytes()}, AGENT)
+    if not label.exists():
+        saved = "/var/lib/ocean-smb/private.failed-" + uuid4().hex[:12]
+        ssh(state, node, "if sudo test -d /var/lib/ocean-smb/private; then "
+            f"sudo mv -T /var/lib/ocean-smb/private {saved}; fi")
     ssh(state, node, f"sudo install -m 0644 {AGENT}/smb-krb5.conf /etc/krb5.conf && "
         f"sudo {AGENT}/bin/ocean-smb-member -config {AGENT}/smb-member.json")
     controller, container = controllers(state, scope)[writer["dnsName"]]
@@ -130,7 +135,7 @@ def prepare(state):
     directory_exec(state, controller, container, BOOTSTRAP_OPERATOR, "open", json.dumps(operator).encode())
     try:
         command = shlex.join(["sudo", "sh", "-c", JOIN, "--", operator["name"]+"@"+realm,
-                              writer["dnsName"], writer["privateIPv4"]])
+                              writer["dnsName"], writer["privateIPv4"], name])
         ssh(state, node, command, (operator["password"] + "\n").encode(), timeout=75)
         label.write_text(hostname + "\n")
     finally:

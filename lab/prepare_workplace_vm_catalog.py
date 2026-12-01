@@ -66,10 +66,15 @@ def stage_worker(state, node, staged):
         timeout=380)
     ssh(state, node, "sudo test -c /dev/kvm && sudo usermod -aG kvm ocean-agent && sudo usermod -aG kvm ocean-vm "
         f"&& sudo install -d -o root -g root -m 0700 {CATALOG}")
-    pins = "".join(f"{entry.stem}  {entry.name}\n" for entry in sorted(staged.iterdir())).encode()
-    check = f"sudo sh -c 'cd {CATALOG}; sha256sum --check --status'"
+    files = sorted(staged.iterdir())
+    # The VM worker verifies the digest while importing the disk. Check
+    # transfer completion here without scanning tens of GiB of sparse zeros
+    # twice inside each nested guest.
+    expected = [(entry.name, str(entry.stat().st_size)) for entry in files]
+    check = " && ".join(f"test \"$(stat -c %s {CATALOG}/{name})\" = {size}" for name, size in expected)
+    check = shlex.join(["sudo", "sh", "-c", check])
     try:
-        ssh(state, node, check, pins, timeout=160)
+        ssh(state, node, check, timeout=12)
         return
     except RuntimeError:
         pass
@@ -83,7 +88,7 @@ def stage_worker(state, node, staged):
             archive.stdout.close()
         if archive.wait(15) != 0:
             raise RuntimeError("could not stage the sparse VM images")
-    ssh(state, node, check, pins, timeout=160)
+    ssh(state, node, check, timeout=12)
 
 
 def activate_worker(state, node, authorities):
