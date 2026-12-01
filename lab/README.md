@@ -3089,6 +3089,562 @@ worker buffer across a process restart and then compares reported gaps with
 worker loss and resumed usage series. The acceptance evidence records the
 measured delays and the profile's numeric limits.
 
+### Hosted workplace placement and audit retention
+
+When enabling telemetry in the hosted profile, list the separately operated
+telemetry etcd origins and their approved pool in `region.hostedWorkplace.telemetry`.
+Use the same endpoints and retention in `region.telemetry` with the backend's
+client certificate and CA. The regional metadata store persists this approval.
+Start all replicas with the same settings. For an existing region, stop the
+old API replicas before enabling the policy and restart using the approved
+configuration.
+
+```json
+{
+  "operatorPool": "primary",
+  "endpoints": ["https://telemetry-a.ocean.test:2379", "https://telemetry-b.ocean.test:2379", "https://telemetry-c.ocean.test:2379"],
+  "retentionSeconds": 3600
+}
+```
+
+Both the reporting host pool and the telemetry pool must be allowed by the
+tenant's placement policy. The control plane discards expired observations
+and observations without a current assignment or allowed placement. Reads
+require the applicable ARM resource grant, an active tenant and continued
+approval of the telemetry pool. Removing the pool stops reads and new
+ingestion while stored observations follow their original expiry.
+
+Retention is 300 to 86400 seconds from the observation time. API queries
+exclude expired observations immediately. The corresponding etcd lease
+ends at the next minute boundary, plus etcd's lease expiry processing time
+while the backend is healthy. Configure backend compaction, storage volume
+encryption and retention on any external copies independently. Keep the
+telemetry endpoints, replica site records and backend storage out of the
+regional and deletion-ledger etcd clusters. Telemetry loss leaves regional
+workload operations available.
+
+#### Hosted support access
+
+Configure `region.hostedWorkplace.support` with a dedicated client UUID in
+the operator realm, an OIDC authentication context, and the disjoint source
+prefixes for each approved operator pool. Start the regional API replicas
+with the same approval. Each prefix must identify a controlled support
+bastion or dedicated support ingress with restricted reachability. Ocean
+uses the peer address of the TLS connection. Preserve the actual source
+or use an ingress dedicated to the corresponding support pool.
+
+```json
+{
+  "clientId": "2ddb867a-2b88-47a9-8183-9b9ce410ebd0",
+  "authenticationContext": "ocean-support",
+  "pools": {"primary": ["192.0.2.50/32"]}
+}
+```
+
+In Keycloak, give named support users a dedicated interactive client and
+map the configured ACR to a level that requires MFA. Set this as the
+client's minimum ACR. Configure the browser sign-in flow to enforce the
+required second factor, authorization code with PKCE, and the exact ARM
+audience in the access token. Keep the Keycloak `basic` and `acr` scopes
+or configure the corresponding token mappers. Disable direct password
+grants and service accounts for the support client. Configure short-lived
+access tokens and make the client available only to the named users. Ocean
+requires a signed bearer token with the configured ACR, an `auth_time`
+within 15 minutes and the same named subject as the approval. Review the
+flow and token claims in the
+deployment before enabling the support ingress.
+[Keycloak ACR and step-up authentication](https://www.keycloak.org/docs/latest/server_admin/#_step-up-flow)
+
+The tenant's registered administrator chooses a new grant UUID, supplies the
+named support subject UUID from the operator realm and authorizes one
+existing ARM resource in a currently allowed operator pool. Use an absolute
+UTC expiry within one hour. Keep the request body fixed when retrying.
+`SUPPORT_GRANT_JSON` names `principalId`, `operatorPool`, `resourceId` and
+`expiresAt`. The administrator can get the same approval receipt and revoke
+it through the same URL. The support user presents the dedicated client
+token from the approved ingress. Keep the token in a protected process
+environment and exclude it from command traces and evidence.
+
+```sh
+support="$OCEAN_ARM/ocean/tenants/$OCEAN_CUSTOMER_TENANT/supportGrants/$SUPPORT_GRANT_ID"
+version="api-version=2026-11-01"
+az rest --method put --url "$support?$version" --body @"$SUPPORT_GRANT_JSON"
+az rest --method get --url "$support/diagnostic?$version" \
+  --skip-authorization-header --headers "Authorization=Bearer $OCEAN_SUPPORT_ACCESS_TOKEN"
+az rest --method get --url "$support?$version"
+az rest --method delete --url "$support?$version"
+```
+
+The diagnostic returns the resource ID, region, provider API version,
+provisioning state and change time. It applies to the approved resource
+generation and checks the active tenant, current pool policy, socket peer,
+identity and approval expiry on every read. The independent ledger retains
+approval and revocation until one day after the grant expires. An older
+regional snapshot continues to honor a revocation. The tenant's Azure
+activity log records the approve, read and revoke operations with the grant
+UUID as the correlation ID. Archive the activity records according to the
+deployment's retention policy.
+
+Set `region.hostedWorkplace` when creating an EU-hosted region. Use the
+physical country of the management services for `country` and the verified
+physical country of each approved pool in `operatorPools`. Set the same
+values on every replica. Ocean records this policy in the regional metadata
+and rejects mismatching replicas. Moving an existing region into the
+profile requires a separately verified migration to new regional metadata.
+The profile accepts EU member countries. [EU member states](https://eur-lex.europa.eu/EN/legal-content/glossary/member-states.html)
+
+The following is the `hostedWorkplace` value within the region configuration.
+
+```json
+{
+  "country": "DE",
+  "operatorPools": {
+    "primary": "DE",
+    "partner": "NL"
+  }
+}
+```
+
+Use approved pools in the default workload policy and the host enrollment
+inventory. Include the configured storage workers and both SMB members in
+that inventory with the compute role. The scoped placement policy can further
+restrict a subscription to a subset of those pools. Ocean checks the pool
+on new workload reservations and on VM and directory replacement placement.
+Azure Files jobs and their volume keys require an eligible registered worker.
+An SMB standby can become the writer only if its certified registration and
+the subscription policy still permit that placement.
+
+Enable tenant onboarding for the hosted region. Sign in with the configured
+operator application's service principal and use its ARM access token to read
+and replace a customer's placement policy. `GET` returns the effective policy,
+including the regional default before the first successful `PUT`. The request
+body contains the allowed `pools` and the CPU and memory `quota` in millicores
+and MiB. The API rejects pools outside the regional allowlist and quotas below
+committed usage. Finish retiring active guest reservations, Azure Files shares
+and SMB shares before removing a pool. Adding a preapproved pool leaves existing
+placements eligible. Reads and changes are scoped to the tenant subscription
+and recorded in its activity log. Repeating an identical `PUT` preserves the
+existing policy and the original write event.
+
+```sh
+placement="$OCEAN_ARM/ocean/tenants/$OCEAN_CUSTOMER_TENANT/placementPolicy?api-version=2026-11-01"
+az rest --method get --url "$placement"
+az rest --method put --url "$placement" \
+  --body '{"pools":["primary"],"quota":{"cpuMillis":8000,"memoryMiB":16384}}'
+```
+
+Verify the physical sites, network ACLs, Ceph clients, service endpoints,
+repositories and administrative access paths as part of the hosted deployment
+review. [Hosted workplace deployment review](HOSTED-WORKPLACE.md)
+
+Provision a separate mutual TLS etcd quorum for hosted offboarding decisions.
+Pin its lowercase hexadecimal etcd cluster ID, approved operator pool and
+endpoint list in `hostedWorkplace.deletionLedger`. Supply its client credentials
+and the same endpoints in `region.deletionLedgerEtcd` using the regional etcd
+configuration schema. Keep the ledger independent of the regional and telemetry
+clusters and retain it across regional restores. The regional API checks its
+identity and replays the recorded suspensions with their original actor and time
+before opening its listener. Access that depends on the ledger fails closed
+while the ledger is unavailable.
+
+```json
+{
+  "operatorPool": "primary",
+  "clusterId": "17e04bf5456f1a6b",
+  "endpoints": ["https://ledger1.ocean.test:2379", "https://ledger2.ocean.test:2379", "https://ledger3.ocean.test:2379"]
+}
+```
+
+Use the configured operator service principal to record a suspension after
+the authorized export or retention decision. Submit the exact subscription ID.
+A retry preserves the original decision. Suspension denies further access
+through regional ARM, the OAuth compatibility endpoints and managed key and
+host task grants. Existing workloads, direct application sessions and stored
+tenant data require separate teardown and removal before completing offboarding.
+
+```sh
+offboarding="$OCEAN_ARM/ocean/tenants/$OCEAN_CUSTOMER_TENANT/offboarding?api-version=2026-11-01"
+az rest --method put --url "$offboarding" --body "$OCEAN_OFFBOARDING_REQUEST"
+az rest --method get --url "$offboarding"
+```
+
+The identity controller checks the suspension against the independent
+deletion ledger before it touches Keycloak. It uses the configured private
+admin origins and requires the realm's `oceanRegistration` attribute to match
+the subscription. It disables the realm, calls Keycloak's realm-wide logout
+and verifies the disabled state and zero online client sessions. The response
+reports `identityState: Pending` until these checks succeed. It then reports
+`Confirmed` and `identityConfirmedAt`. The activity log records
+`Ocean.Hosted/offboarding/suspendIdentity` once for the decision.
+The controller retries failed checks and rechecks confirmations older than 30
+seconds as it sweeps the suspended tenants. A failed recheck returns the
+status to `Pending`. Evidence also expires after two minutes. ARM access
+remains denied while Keycloak is unavailable. Applications that
+validate JWTs locally or maintain their own browser sessions need their own
+expiry or revocation controls. During recovery keep public identity ingress
+isolated until the restored controller verifies the realm again.
+[Keycloak Admin REST API](https://www.keycloak.org/docs-api/latest/rest-api/index.html)
+
+After suspension, a connected container worker receives a suspension task
+bound to the current placement generation. It stops the Podman workload and
+any Function storage or telemetry companions. The network worker drops the
+assignment and the volume worker receives an unmount request without a key.
+The container worker reports completion after stopping the processes and
+observing that the local network and mount markers are gone. When the
+workload has a volume, the control plane also requires the certified storage
+worker's unmount receipt for the same volume, placement generation and
+revision. That receipt follows filesystem unmount, closure of the LUKS
+mapping and detachment of the RBD device. The activity log records
+`Ocean.Hosted/offboarding/unmountVolume` and
+`Ocean.Hosted/offboarding/stopContainer`. The API's `Suspended` decision
+precedes host acknowledgements.
+Check those acknowledgements or arrange independent fencing for unreachable
+workers before relying on runtime shutdown. Suspension preserves container
+layers, encrypted volumes and their regional writer grants for the tenant's
+retention or deletion procedure. Deploy the compatible control plane and
+workload and storage workers together.
+
+An enrolled VM worker receives a keyless suspension task for its current
+assignment. It requests guest shutdown, forces QEMU to stop if the grace
+period expires, removes the private VM network, and detaches the LUKS and RBD
+mappings. It then reports a receipt for the same assignment generation and
+operation revision. The control plane records `Ocean.Hosted/offboarding/stopVM`
+once per assignment revision. The encrypted disk and quota reservation remain
+available for the authorized retention or deletion workflow. A legacy VM worker
+sees the assignment withdrawn and can stop the VM, but only a worker with the
+suspension protocol can produce this receipt.
+
+For a managed Samba directory, network and legacy agents see both controller
+assignments withdrawn. An updated directory agent also receives a cleanup task
+containing the current assignment identity. Each host stops its Samba
+controller, removes the ephemeral runtime and bootstrap secret, and confirms
+withdrawal after the local private network attachment is gone. Each controller
+generation produces one `Ocean.Hosted/offboarding/stopDirectoryController`
+audit event. The reserved identities and named directory volumes are retained
+for the approved retention or deletion procedure.
+
+After suspension, an authenticated hosted operator can request deletion of a
+completed Azure Files or managed SMB share. Record the controller's approval in the
+deployment review and pass its opaque UUID as `approvalId`. Use a stable UUID
+for the request and retry with the same body. The independent ledger binds
+the decision to the subscription, full share resource ID, exact RBD volume,
+approved storage worker and pool. A pending decision releases no volume
+key. An Azure Files share attached to a workload requires both current
+writer receipts before the storage worker receives its deletion job. For a
+managed SMB member, suspension withdraws Samba, its encrypted mounts and any
+floating member address. Ocean requires the current SMB owner's withdrawal
+receipt before offering a deletion to that member. The member receives no
+share or Samba-state keys. An older SMB agent receives revocation and must
+be upgraded to acknowledge withdrawal and execute the approved deletion.
+
+If the SMB owner fails after suspension, the fencing authority can submit a
+fresh signed power-off observation to `/ocean/storage/smb-fences` after
+verifying the fence. The peer receives a new cleanup generation after the
+old host's lease expires. The peer confirms keyless withdrawal before it can
+execute a pending deletion. The decision retains the initial worker and
+operator pool, and completion records the executing member in the audit.
+
+```sh
+purge="$OCEAN_ARM/ocean/tenants/$OCEAN_CUSTOMER_TENANT/fileSharePurges/$OCEAN_DECISION_ID?api-version=2026-11-01"
+az rest --method put --url "$purge" --body @"$OCEAN_FILE_DELETION_REQUEST" -o json
+az rest --method get --url "$purge" -o json
+```
+
+The request file contains `subscriptionId`, `shareId` and `approvalId`.
+It contains no keys. The decision stays `Pending` while an eligible worker
+in the approved pool is unavailable, while receipts are missing, or while Ceph snapshots prevent
+removal. The worker uses normal RBD deletion and acknowledges after the image
+is absent. Ocean then removes the live sealed key, inventory and applicable
+writer grant or SMB share binding and records `Succeeded`. Preserve access-control audit records under their
+own retention policy.
+
+Startup replays the deletion decision before the regional listener opens.
+An older snapshot repeats the checks for the restored writer. A different
+volume at the same share address remains outside the decision. Restore one
+authoritative regional writer at a time and use the approved storage identity
+and pool. SMB membership state stays detached and retained. Backup retention
+and physically retired devices have independent handling and evidence.
+
+Before suspending the tenant, the administrator registered at onboarding can
+export a snapshot of the tenant's regional records. Use that administrator's
+ARM token. Each successful page records a scoped `Ocean.Hosted/dataExports/read`
+activity event.
+
+```sh
+az rest --method get \
+  --url "$OCEAN_ARM/ocean/tenants/$OCEAN_CUSTOMER_TENANT/dataExport?api-version=2026-11-01" \
+  -o json
+```
+
+The `ocean-hosted-export-v1` envelope contains tenant and subscription IDs,
+`capturedAt`, and up to 64 `records` per page. Records cover subscription
+membership, placement policy and reservation counters, managed directory
+metadata, resource groups, resource references and lifecycle metadata, role
+assignments, application metadata, and activity within its retention window.
+Provider payloads, tags, credentials, raw telemetry, business files and
+directory entries are outside this export.
+
+Use the same administrator and follow each returned `nextLink` with
+`az rest --method get --url "$NEXT_LINK" -o json`. A page can contain no
+records and still have a continuation. All pages use the initial etcd
+revision. The continuation expires after ten minutes or when that revision
+becomes unavailable. On `ExportSnapshotExpired`, start a fresh export and
+keep pages from different runs in separate files. Save completed pages on
+approved storage with restricted permissions. An authorized backup operator
+can then archive them using `ocean-backup create -kind export`.
+
+For an approved file export, obtain a Kerberos ticket for a tenant account
+with a read grant on the share. Require SMB encryption when retrieving the
+authorized files. In the example, `EXPORT_STAGE` is a private directory on
+approved encrypted storage. The example packages one completed regional
+page and one authorized file. Include each completed page and the exact
+files listed in the approval for the actual request.
+
+```sh
+umask 077
+cd "$EXPORT_STAGE"
+smbclient "//$SMB_HOST/$SMB_SHARE" --use-kerberos=required \
+  --client-protection=encrypt -c 'get authorized-file.bin authorized-file.bin'
+tar -cf tenant-export.tar regional-page-001.json authorized-file.bin
+EXPORT_SHA256="$(sha256sum tenant-export.tar | cut -d ' ' -f 1)"
+ocean-backup create -config "$HOSTED_REGION_CONFIG" -target archive-a -kind export \
+  -tenant "$OCEAN_CUSTOMER_TENANT" -subscription "$OCEAN_SUBSCRIPTION" \
+  -sha256 "$EXPORT_SHA256" < tenant-export.tar
+```
+
+Record the scope and checksum alongside the regional read and Samba audit
+references and the archive receipt. The archive command trusts the operator's
+selection of files, checks current tenant placement and encrypts to the
+target's configured recipient. Verify decryption in the approved recovery
+environment and remove the working copies under the export's retention rules.
+
+Register independent key recovery sites under `hostedWorkplace.recoveryTargets`
+before bootstrapping the hosted region. Each target names an `operatorPool`,
+the exact HTTPS `metadataOrigins` of its restored etcd cluster, and an absolute
+`keyDirectory` on an approved private volume. Keep the region policy from the
+original cluster in the recovery configuration and use the restored cluster's
+mutual TLS endpoints. Create the directory with mode `0700` under the local
+recovery account. When exporting a key, the restore target must still be allowed
+by the tenant policy recorded in the restored metadata. Ocean refuses to open
+the key if the target is missing or disallowed, the endpoint set differs, or the
+output is outside the target directory. The output must be a new direct child
+of that directory. The command also checks the current independent ledger
+before releasing a key, including when the snapshot predates a suspension.
+
+```json
+{
+  "recovery-a": {
+    "operatorPool": "primary",
+    "metadataOrigins": ["https://restore.ocean.test:2379"],
+    "keyDirectory": "/srv/ocean/recovery/keys"
+  }
+}
+```
+
+```sh
+ocean-recover -config "$RESTORED_REGION_CONFIG" -tenant "$OCEAN_CUSTOMER_TENANT" \
+  -subscription "$OCEAN_SUBSCRIPTION" -share "$OCEAN_SHARE_ID" \
+  -target recovery-a -output /srv/ocean/recovery/keys/recovered.key
+```
+
+Register `backupStagingDirectory` and `backupTargets` in the same hosted policy
+before creating the region. The staging directory stays on the approved source
+site. Each target specifies an approved operator pool, a private archive
+directory, a public age X25519 recipient and retention in seconds. The regional
+configuration contains only the public recipient. Keep its private identity in
+recovery custody. Use directories owned by the backup account with mode `0700`.
+
+```json
+{
+  "backupStagingDirectory": "/srv/ocean/backup-staging",
+  "backupTargets": {
+    "archive-a": {
+      "operatorPool": "primary",
+      "archiveDirectory": "/srv/ocean/backup-vault",
+      "recipient": "age1…",
+      "retentionSeconds": 2592000
+    }
+  }
+}
+```
+
+Use a dedicated regional etcd cluster for native snapshots. The selected pool
+must be allowed for the regional default and every active subscription. An
+ordinary write to etcd can continue during capture. Changes to the set of
+subscriptions, their pool policies or the deletion ledger cause capture to abort. Ocean checks
+the native snapshot checksum and stages and publishes encrypted bytes only.
+The standard age binary can decrypt the archived snapshot in the approved
+isolated recovery directory for `etcdutl snapshot restore`.
+[age](https://github.com/FiloSottile/age/tree/v1.3.2) · [etcd disaster recovery](https://etcd.io/docs/v3.6/op-guide/recovery/)
+
+For one tenant, feed an already completed directory backup, encrypted RBD
+export or authorized data export to `ocean-backup` with its SHA-256 digest.
+The command checks the active subscription and its effective policy before
+reading the input. The digest prevents a truncated or mismatched input from
+being published. A privileged backup operator is responsible for obtaining
+the archive from the authorized workload and retaining the completion receipt.
+
+```sh
+ocean-backup create -config "$HOSTED_REGION_CONFIG" -target archive-a
+ocean-backup create -config "$HOSTED_REGION_CONFIG" -target archive-a -kind directory \
+  -tenant "$OCEAN_CUSTOMER_TENANT" -subscription "$OCEAN_SUBSCRIPTION" \
+  -sha256 "$BACKUP_SHA256" < "$COMPLETED_DIRECTORY_BACKUP"
+ocean-backup prune -config "$HOSTED_REGION_CONFIG" -target archive-a
+```
+
+Schedule `prune` for each target using the operator's job scheduler. It uses
+the expiry stamped at creation and can run without the source cluster. Record
+the last successful prune and configure separate expiry for infrastructure
+replicas or copies kept by the target's operator.
+
+Set `region.auditRetentionSeconds` on every replica to the period approved
+for regional activity records. For example, `2592000` specifies 30 days.
+Omitting the setting leaves audit expiration disabled for regions without
+a stored retention policy. On first enablement, configure every replica
+before reopening the API. The region records the policy in etcd and rejects
+replicas with a missing or different value. Use the same configuration on
+restored replicas. [GDPR Article 5](https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng#art_5)
+
+The activity API stops returning an event once its timestamp reaches the
+retention cutoff. Run at least one regional operation controller to sweep
+expired keys. The controller scans bounded pages, including existing audit
+records, and leaves unrelated tenant data intact. Monitor the sweep logs
+and record a complete sweep under the deployment's representative key count.
+Apply the deployment retention schedule separately to etcd MVCC history,
+snapshots, operator logs and backups. The audit setting applies to current
+regional activity records. Telemetry has its own `retentionSeconds` setting.
+
+Run `WORKPLACE-42` through `WORKPLACE-44` against a disposable loopback etcd
+instance with the pinned Azure CLI. The probes use synthetic tenant and host
+identities and test the ARM responses, etcd keys, volume key assignment,
+SMB writer generation and signed operator authorization. `WORKPLACE-45`
+through `WORKPLACE-48` start disposable mutual TLS etcd clusters from the
+pinned archive and exercise backup, retention, recovery, offboarding replay
+and the tenant export.
+`WORKPLACE-49` also uses the production control-plane binary, authenticated
+agent reconciliation and rootless Podman. Use a locally available Debian
+image containing `/bin/sh` and `sleep`. The lab starts disposable container
+processes and representative Function companions. It verifies the encrypted
+volume authorization transition through the regional API. `WORKPLACE-50`
+also needs the Ceph KVM lab with kernel RBD and cryptsetup on
+`farm-1-node-08`, and Ceph admin access from `farm-1-node-05`. Use a
+disposable lab state configured with the `ocean` pool and the Ceph
+configuration at `/etc/ocean-smb/rbd/ceph.conf` on the worker. The test creates
+an isolated worker identity and one volume in the lab pool. It checks the
+detached mapping and reads a flushed checkpoint from the image in read-only
+mode using the fixture key held before suspension. The harness writes
+Markdown and TSV reports and logs.
+
+`WORKPLACE-51` uses the same mounted-volume fixture to prove that a retained
+Ceph snapshot blocks physical deletion until it is released. It inspects
+the native image inventory and the regional key record. `WORKPLACE-52`
+uses the older regional backup fixture to verify startup replay, the writer
+receipt gates and exact-volume binding through the storage protocol.
+
+`WORKPLACE-53` and `WORKPLACE-54` also need the enrolled standalone Samba
+member on `farm-1-node-04`, its live test domain and the owner-only
+`OCEAN_E2E_SMB_MEMBER_FIXTURE` directory. The native Debian client writes two
+shares. The test withdraws both and deletes the approved image, then reads
+the preserved checkpoint in read-only mode. Startup against an older
+regional snapshot reapplies the same decision with a fresh receipt gate.
+
+`WORKPLACE-55` uses the same domain lab with the prepared standby on
+`farm-1-node-08` and the SMB HA profile. Use disposable guests. The test
+copies the encrypted Samba membership image and powers off
+`farm-1-node-04` before publishing a signed fence. It verifies Kerberos
+reconnect on the standby, reboots the former writer, and exercises
+suspension with the new owner. `WORKPLACE-56` then powers off that owner
+before it can acknowledge withdrawal. A second signed fence assigns a fresh
+cleanup generation to the enrolled peer. The agent receives only a keyless
+withdrawal plan and must acknowledge it before receiving a deletion job.
+The approval keeps its original worker and pool. The peer can execute it in
+that same pool, and the audit attributes completion to the actual worker.
+The test removes its images and restores the original guests, standalone SMB
+share and configurations.
+
+`WORKPLACE-57` uses the prepared Debian nested KVM and Ceph fixture from
+`VM-03` with an idle VM worker on `farm-1-node-05`. The test stages the current
+agent binary and a disposable identity under a transient service. It flushes a
+checkpoint in the Debian guest, suspends the tenant with stock Azure CLI, and
+checks the authenticated receipt, QEMU, the network namespace, LUKS and RBD.
+It then reads the checkpoint from a read-only mapping of the retained disk.
+
+`WORKPLACE-58` uses the three Debian guests prepared for packaged directory
+provisioning. Preload the pinned Samba OCI image under `ocean-agent` on both
+controller hosts. The probe stages the current binaries as transient services
+and checks the withdrawal receipts against both native controllers. The
+Debian client verifies DNS, fresh Kerberos and SYSVOL before suspension and
+checks direct DNS, Kerberos, LDAP and SMB denial afterward.
+
+`WORKPLACE-59` uses a disposable Keycloak 26.8.2 instance over HTTPS. Supply
+an owner-readable Keycloak admin secret file and a service account that can
+create and remove the two test realms and inspect their sessions. The test
+uses native authorization code with PKCE and exercises the production
+controller while the private admin path is temporarily unavailable. It
+verifies that realm suspension blocks established sessions and refresh grants,
+leaves the neighboring realm available, and is reapplied after restoring an
+earlier regional snapshot and deliberately re-enabling the target realm. A
+second admin outage verifies that confirmation expires without duplicating the
+audit entry when connectivity returns.
+
+`WORKPLACE-60` runs in the same Samba and Ceph fixture as `WORKPLACE-53` and
+`WORKPLACE-54`. A Debian domain member retrieves a real checkpoint using
+an encrypted Kerberos SMB session as the granted reader. The probe checks the
+Samba audit entry, fetches regional metadata with the original tenant
+administrator and tests access denial for an ungrouped domain user and a
+foreign ARM tenant. It sends both records to `ocean-backup`, exercises pool
+and subscription checks, verifies recipient-only recovery and prunes the
+approved archive at its configured expiry. A prune before expiry preserves it.
+
+`WORKPLACE-61` uses disposable regional, ledger and telemetry etcd clusters.
+An enrolled mTLS reporter submits fresh, delayed and already-expired
+measurements for two tenants. Azure CLI checks scoped reads and revocation.
+The probe verifies pool and endpoint approval, denies a stale replica
+configuration, measures API and etcd expiry, and stops telemetry while
+the regional API continues to serve the workload. With Cost Management
+enabled, the same probe checks that the billing ledger accepts only eligible
+intervals and that removing the approved pool also closes billing reads.
+
+`WORKPLACE-62` uses stock Azure CLI to provision the real ARM resource and
+exercise tenant approval, operator admission, narrow diagnostic output,
+activity correlation, expiry and revocation. Its disposable signed issuer
+exercises the Ocean ACR, audience and sign-in-time checks. The probe tests
+the actual TLS socket source, a forged forwarding header, pool policy
+removal and regional restore with the original independent ledger.
+
+`WORKPLACE-63` uses the same disposable Keycloak inputs as `WORKPLACE-59`.
+The probe creates temporary tenant and operator realms and provisions a
+dedicated support client with an MFA browser flow, minimum ACR and ARM
+audience. The tenant approval and the operator diagnostic both use access
+tokens obtained through Keycloak's browser authorization-code flow with
+PKCE. The probe exercises a lower requested ACR, a rejected OTP, a denied
+direct password grant and the audited cutoff after tenant revocation. Enable
+the same Keycloak authentication requirements on the production support
+client and verify the deployed support ingress separately.
+
+```sh
+OCEAN_E2E_PROFILE=hosted-workplace \
+OCEAN_E2E_HOSTED_ETCD="$DISPOSABLE_LOOPBACK_ETCD" \
+OCEAN_E2E_HOSTED_AZ="$(command -v az)" \
+OCEAN_E2E_HOSTED_ETCD_ARCHIVE="$HOME/.cache/ocean/tools/etcd-v3.6.17-linux-amd64.tar.gz" \
+OCEAN_E2E_HOSTED_PODMAN_IMAGE="$(podman image inspect --format '{{.ID}}' docker.io/library/debian:trixie-slim)" \
+OCEAN_E2E_HOSTED_CEPH_STATE="$DISPOSABLE_CEPH_LAB_STATE" \
+OCEAN_E2E_SMB_MEMBER_FIXTURE="$DISPOSABLE_SMB_MEMBER_FIXTURE" \
+OCEAN_E2E_SMB_FAILOVER_PROFILE="$PWD/lab/profiles/smb-ha.yaml" \
+OCEAN_E2E_VM_LINUX_STATE="$DISPOSABLE_VM_LAB_STATE" \
+OCEAN_E2E_VM_LINUX_DISK_PIN="$DEBIAN_DISK_SHA256" \
+OCEAN_E2E_VM_LINUX_VARS_PIN="$DEBIAN_VARS_SHA256" \
+OCEAN_E2E_VM_LINUX_SSH_KEY="$DEBIAN_FIXTURE_SSH_KEY" \
+OCEAN_E2E_VM_LINUX_KNOWN_HOSTS="$DEBIAN_FIXTURE_KNOWN_HOSTS" \
+OCEAN_E2E_PACKAGED_DIRECTORY_STATE="$DISPOSABLE_DIRECTORY_LAB_STATE" \
+OCEAN_E2E_SAMBA_IMAGE="$PINNED_SAMBA_IMAGE_ID" \
+OCEAN_E2E_HOSTED_KEYCLOAK="$DISPOSABLE_KEYCLOAK_HTTPS_ORIGIN" \
+OCEAN_E2E_HOSTED_KEYCLOAK_CA="$DISPOSABLE_KEYCLOAK_CA_FILE" \
+OCEAN_E2E_KEYCLOAK_ADMIN_CLIENT="$DISPOSABLE_KEYCLOAK_ADMIN_CLIENT" \
+OCEAN_E2E_KEYCLOAK_ADMIN_SECRET="$DISPOSABLE_KEYCLOAK_ADMIN_SECRET_FILE" \
+go test -mod=readonly -tags=e2e -count=1 -v -run '^TestAcceptance$' ./tests/e2e
+```
+
 ### Cost Management
 
 Enable the optional profile on the regional API replicas with the independent

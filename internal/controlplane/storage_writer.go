@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Weichwolf/ocean/internal/arm"
 	"github.com/Weichwolf/ocean/internal/enrollment"
@@ -155,7 +156,23 @@ func (r *Region) HostVolumeMounts(ctx context.Context, host string, certificate 
 		grant := writerFor(record)
 		mount := storage.MountTask{VolumeID: record.Volume.ID, TenantID: scope.TenantID, SubscriptionID: scope.SubscriptionID,
 			PlacementID: grant.PlacementID, Generation: grant.Generation, Revision: record.Operation, Remove: record.Desired == workload.Removed}
+		suspension, err := r.HostedOffboarding(ctx, scope.TenantID)
+		if err != nil {
+			return nil, err
+		}
+		if suspension != nil {
+			if suspension.SubscriptionID != scope.SubscriptionID {
+				return nil, errors.New("volume subscription does not match the suspended tenant")
+			}
+			mount.Remove, mount.Suspend = true, true
+		}
 		if !mount.Remove {
+			if _, err := r.hostedHostGuards(ctx, scope, host, snapshot.Header.Revision); err != nil {
+				if errors.Is(err, ErrPlacementPolicy) {
+					continue
+				}
+				return nil, err
+			}
 			read, err := r.client.Txn(ctx).Then(clientv3.OpGet(r.writerKey(scope, record.Volume.ID), clientv3.WithRev(snapshot.Header.Revision)),
 				clientv3.OpGet(r.shareKey(scope, record.Volume.Share), clientv3.WithRev(snapshot.Header.Revision))).Commit()
 			if err != nil {
@@ -183,6 +200,10 @@ func (r *Region) HostVolumeMounts(ctx context.Context, host string, certificate 
 
 func (r *Region) unmountReceiptKey(scope arm.SubscriptionScope, volume, generation, revision string) string {
 	return r.armPrefix(scope) + "storage/unmounted/" + volume + "/" + generation + "/" + revision
+}
+
+func (r *Region) suspendedVolumeReceiptKey(scope arm.SubscriptionScope, volume, generation, revision string) string {
+	return r.armPrefix(scope) + "hosted-suspensions/volumes/" + volume + "/" + generation + "/" + revision
 }
 
 func (r *Region) ReportVolumeUnmount(ctx context.Context, host string, certificate []byte, receipt storage.UnmountReceipt) error {
@@ -214,15 +235,33 @@ func (r *Region) ReportVolumeUnmount(ctx context.Context, host string, certifica
 		if err != nil {
 			return err
 		}
-		if op == nil || record.Desired != workload.Removed || record.Volume == nil || record.Volume.ID != receipt.VolumeID ||
+		if op == nil || record.Volume == nil || record.Volume.ID != receipt.VolumeID ||
 			record.Reservation.HostID != host || record.Reservation.ID != receipt.PlacementID ||
 			record.Reservation.Generation != receipt.Generation || record.Operation != receipt.Revision {
 			return enrollment.ErrWorkloadChanged
 		}
-		receiptKey := r.unmountReceiptKey(scope, receipt.VolumeID, receipt.Generation, receipt.Revision)
-		result, err := r.client.Txn(ctx).If(clientv3.Compare(clientv3.ModRevision(hostKey), "=", snapshot.Responses[0].GetResponseRange().Kvs[0].ModRevision),
+		suspension, err := r.HostedOffboarding(ctx, scope.TenantID)
+		if err != nil {
+			return err
+		}
+		checks := []clientv3.Cmp{clientv3.Compare(clientv3.ModRevision(hostKey), "=", snapshot.Responses[0].GetResponseRange().Kvs[0].ModRevision),
 			clientv3.Compare(clientv3.Version(liveKey), ">", 0), clientv3.Compare(clientv3.ModRevision(assignmentKey), "=", items[0].ModRevision),
-			clientv3.Compare(clientv3.ModRevision(key), "=", revision)).Then(clientv3.OpPut(receiptKey, host)).Commit()
+			clientv3.Compare(clientv3.ModRevision(key), "=", revision)}
+		if receipt.Suspend {
+			if suspension == nil || suspension.SubscriptionID != scope.SubscriptionID {
+				return enrollment.ErrWorkloadChanged
+			}
+			receiptKey := r.suspendedVolumeReceiptKey(scope, receipt.VolumeID, receipt.Generation, receipt.Revision)
+			audit := r.auditOp(scope, arm.AuditEvent{Time: time.Now().UTC(), Actor: host, Action: "Ocean.Hosted/offboarding/unmountVolume",
+				Target: record.Volume.Share.ID(scope), Outcome: workload.Suspended})
+			return r.recordHostedWorkerReceipt(ctx, host, receiptKey, audit, checks)
+		}
+		if suspension != nil || record.Desired != workload.Removed {
+			return enrollment.ErrWorkloadChanged
+		}
+		checks = append(checks, clientv3.Compare(clientv3.Version(r.offboardingMarker(scope.TenantID)), "=", 0))
+		receiptKey := r.unmountReceiptKey(scope, receipt.VolumeID, receipt.Generation, receipt.Revision)
+		result, err := r.client.Txn(ctx).If(checks...).Then(clientv3.OpPut(receiptKey, host)).Commit()
 		if err != nil || result.Succeeded {
 			return err
 		}

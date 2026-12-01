@@ -211,6 +211,12 @@ func (r *Region) CostRecords(ctx context.Context, scope arm.SubscriptionScope, g
 	if r.cost == nil || r.telemetry == nil || !validScope(scope) {
 		return costmanagement.Rates{}, nil, costmanagement.ErrUnavailable
 	}
+	if r.telemetry.pool != "" {
+		allowed, err := r.hostedTelemetryAdmission(ctx, scope, "", 0)
+		if err != nil || !allowed {
+			return costmanagement.Rates{}, nil, errors.Join(costmanagement.ErrUnavailable, err)
+		}
+	}
 	if err := r.ensureCostRates(ctx); err != nil {
 		return costmanagement.Rates{}, nil, errors.Join(costmanagement.ErrUnavailable, err)
 	}

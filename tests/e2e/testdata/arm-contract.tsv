@@ -137,6 +137,7 @@ FUNCTION-02	function-plan-delete	2.93.0	none	2025-05-01	functionapp plan delete 
 NETWORK-03	function-vnet-add	2.93.0	none	2022-01-01+2022-12-01+2023-12-01+2025-05-01	functionapp vnet-integration add --resource-group {group} --name {app} --vnet {vnet} --subnet {subnet} -o json
 NETWORK-03	function-vnet-list	2.93.0	none	2025-05-01	functionapp vnet-integration list --resource-group {group} --name {app} -o json
 OBS-01	activity-log-list	2.93.0	none	2015-04-01	monitor activity-log list --resource-group {group} --offset 1h --max-events 50 -o json
+WORKPLACE-42	hosted-activity-retention	2.93.0	none	2015-04-01	rest --method get --url {activityLogUrlWithTimeFilter} -o json
 OBS-01	resource-health-show	2.93.0	none	2025-05-01	rest --method get --url {origin}{id}/providers/Microsoft.ResourceHealth/availabilityStatuses/current?api-version=2025-05-01 -o json
 OBS-03	regional-usage-show	2.93.0	none	2025-09-01	rest --method get --url {origin}/subscriptions/{subscription}/providers/Microsoft.ContainerInstance/locations/{location}/usages?api-version=2025-09-01 -o json
 OBS-03	quota-container-create	2.93.0	none	2024-05-01-preview	container create --resource-group {group} --name {name} --location {location} --image {image} --ip-address Public --ports 80 --protocol TCP --os-type Linux --cpu 0.6 --memory 0.25 --restart-policy Always -o json
@@ -248,3 +249,57 @@ WORKPLACE-33	desktop-assignment-get	2.93.0	none	2026-11-01	rest --method get --u
 WORKPLACE-33	desktop-assignment-delete	2.93.0	none	2026-11-01	rest --method delete --url {arm}{desktopId}?api-version=2026-11-01
 WORKPLACE-33	desktop-vm-stop	2.93.0	none	2024-03-01	rest --method post --url {arm}{vmId}/powerOff?api-version=2024-03-01
 WORKPLACE-33	desktop-vm-delete	2.93.0	none	2024-03-01	rest --method delete --url {arm}{vmId}?api-version=2024-03-01
+WORKPLACE-43	hosted-account-put	2.93.0	none	2026-09-01	rest --method put --url {arm}{accountId}?api-version=2026-09-01 --body @{hosted_or_offsite_account_request} -o json
+WORKPLACE-43	hosted-share-get	2.93.0	none	2024-01-01	rest --method get --url {arm}{shareId}?api-version=2024-01-01 -o json
+WORKPLACE-43	hosted-share-denied	2.93.0	none	2024-01-01	rest --method put --url {arm}{shareId}?api-version=2024-01-01 --body @{share_request} -o json
+WORKPLACE-44	hosted-placement-get	2.93.0	none	2026-11-01	rest --method get --url {arm}/ocean/tenants/{tenant}/placementPolicy?api-version=2026-11-01 -o json
+WORKPLACE-44	hosted-placement-put	2.93.0	none	2026-11-01	rest --method put --url {arm}/ocean/tenants/{tenant}/placementPolicy?api-version=2026-11-01 --body @{placement_policy} -o json
+WORKPLACE-47	hosted-suspension-put	2.93.0	none	2026-11-01	rest --method put --url {arm}/ocean/tenants/{tenant}/offboarding?api-version=2026-11-01 --body @{scoped_suspension_request} -o json
+WORKPLACE-47	hosted-suspension-get	2.93.0	none	2026-11-01	rest --method get --url {arm}/ocean/tenants/{tenant}/offboarding?api-version=2026-11-01 -o json
+WORKPLACE-47	hosted-suspension-arm	2.93.0	none	2024-11-01	rest --method get --url {arm}/subscriptions/{subscription}/resourcegroups?api-version=2024-11-01 -o json
+WORKPLACE-48	hosted-tenant-export	2.93.0	none	2026-11-01	rest --method get --url {arm}/ocean/tenants/{tenant}/dataExport?api-version=2026-11-01 -o json
+WORKPLACE-48	hosted-tenant-export-next	2.93.0	none	2026-11-01	rest --method get --url {export_next_link} -o json
+WORKPLACE-49	hosted-container-suspension	2.93.0	none	2026-11-01	rest --method put --url {arm}/ocean/tenants/{tenant}/offboarding?api-version=2026-11-01 --body @{scoped_suspension_request} -o json
+WORKPLACE-50	hosted-mounted-volume-suspension	2.93.0	none	2026-11-01	rest --method put --url {arm}/ocean/tenants/{tenant}/offboarding?api-version=2026-11-01 --body @{scoped_suspension_request} -o json
+WORKPLACE-50	hosted-mounted-volume-access-denied	2.93.0	none	2024-01-01	rest --method get --url {arm}{shareId}?api-version=2024-01-01 -o json
+WORKPLACE-51	hosted-file-purge-put	2.93.0	none	2026-11-01	rest --method put --url {arm}/ocean/tenants/{tenant}/fileSharePurges/{decision}?api-version=2026-11-01 --body @{scoped_file_deletion_approval} -o json
+WORKPLACE-51	hosted-file-purge-get	2.93.0	none	2026-11-01	rest --method get --url {arm}/ocean/tenants/{tenant}/fileSharePurges/{decision}?api-version=2026-11-01 -o json
+WORKPLACE-52	hosted-file-purge-restore	2.93.0	none	2026-11-01	rest --method get --url {restored_arm}/ocean/tenants/{tenant}/fileSharePurges/{decision}?api-version=2026-11-01 -o json
+WORKPLACE-53	hosted-smb-share-put	2.93.0	none	2026-11-01	rest --method put --url {arm}{smb_share_id}?api-version=2026-11-01 --body @{smb_share_request} -o json
+WORKPLACE-53	hosted-smb-purge-put	2.93.0	none	2026-11-01	rest --method put --url {arm}/ocean/tenants/{tenant}/fileSharePurges/{decision}?api-version=2026-11-01 --body @{scoped_smb_deletion_approval} -o json
+WORKPLACE-53	hosted-smb-purge-get	2.93.0	none	2026-11-01	rest --method get --url {arm}/ocean/tenants/{tenant}/fileSharePurges/{decision}?api-version=2026-11-01 -o json
+WORKPLACE-54	hosted-smb-purge-restore	2.93.0	none	2026-11-01	rest --method get --url {restored_arm}/ocean/tenants/{tenant}/fileSharePurges/{decision}?api-version=2026-11-01 -o json
+WORKPLACE-55	hosted-smb-ha-share-put	2.93.0	none	2026-11-01	rest --method put --url {arm}{smb_share_id}?api-version=2026-11-01 --body @{smb_share_request} -o json
+WORKPLACE-55	hosted-smb-ha-fence	2.93.0	none	local	rest --method post --url {arm}/ocean/storage/smb-fences --body @{signed_smb_fence} -o json
+WORKPLACE-56	hosted-smb-ha-suspend	2.93.0	none	2026-11-01	rest --method put --url {arm}/ocean/tenants/{tenant}/offboarding?api-version=2026-11-01 --body @{scoped_suspension_request} -o json
+WORKPLACE-56	hosted-smb-cleanup-fence	2.93.0	none	local	rest --method post --url {arm}/ocean/storage/smb-fences --body @{signed_cleanup_fence} -o json
+WORKPLACE-56	hosted-smb-ha-purge	2.93.0	none	2026-11-01	rest --method put --url {arm}/ocean/tenants/{tenant}/fileSharePurges/{decision}?api-version=2026-11-01 --body @{scoped_smb_deletion_approval} -o json
+WORKPLACE-56	hosted-smb-cleanup-get	2.93.0	none	2026-11-01	rest --method get --url {arm}/ocean/tenants/{tenant}/fileSharePurges/{decision}?api-version=2026-11-01 -o json
+WORKPLACE-57	hosted-vm-image	2.93.0	none	2024-07-01	rest --method put --url {imageId}?api-version=2024-07-01 --body @{linuxImageBody} -o json
+WORKPLACE-57	hosted-vm-private-nic	2.93.0	none	2024-05-01	rest --method put --url {nicId}?api-version=2024-05-01 --body @{nicBody} -o json
+WORKPLACE-57	hosted-vm-create	2.93.0	none	2024-03-01	rest --method put --url {vmId}?api-version=2024-03-01 --body @{smallDebianVmBody} -o json
+WORKPLACE-57	hosted-vm-suspend	2.93.0	none	2026-11-01	rest --method put --url {arm}/ocean/tenants/{tenant}/offboarding?api-version=2026-11-01 --body @{scoped_suspension_request} -o json
+WORKPLACE-57	hosted-vm-suspended-read	2.93.0	none	2024-03-01	rest --method get --url {vmId}?api-version=2024-03-01 -o json
+WORKPLACE-58	hosted-directory-create	2.93.0	none	2026-11-01	rest --method put --url {arm}/ocean/tenants/{tenant}/directory?api-version=2026-11-01 --body @{directory_request_json} -o json
+WORKPLACE-58	hosted-directory-suspend	2.93.0	none	2026-11-01	rest --method put --url {arm}/ocean/tenants/{tenant}/offboarding?api-version=2026-11-01 --body @{scoped_suspension_request} -o json
+WORKPLACE-58	hosted-directory-suspended-read	2.93.0	none	2026-11-01	rest --method get --url {arm}/ocean/tenants/{tenant}/directory?api-version=2026-11-01 -o json
+WORKPLACE-59	hosted-keycloak-suspend	2.93.0	none	2026-11-01	rest --method put --url {arm}/ocean/tenants/{tenant}/offboarding?api-version=2026-11-01 --body @{scoped_suspension_request} -o json
+WORKPLACE-59	hosted-keycloak-confirmation	2.93.0	none	2026-11-01	rest --method get --url {arm}/ocean/tenants/{tenant}/offboarding?api-version=2026-11-01 -o json
+WORKPLACE-60	hosted-export-share-create	2.93.0	none	2026-11-01	rest --method put --url {arm}{smb_share_id}?api-version=2026-11-01 --body @{smb_share_request} -o json
+WORKPLACE-60	hosted-export-regional-metadata	2.93.0	none	2026-11-01	rest --method get --url {arm}/ocean/tenants/{tenant}/dataExport?api-version=2026-11-01 -o json
+WORKPLACE-60	hosted-export-suspend	2.93.0	none	2026-11-01	rest --method put --url {arm}/ocean/tenants/{tenant}/offboarding?api-version=2026-11-01 --body @{scoped_suspension_request} -o json
+WORKPLACE-61	hosted-telemetry-query	2.93.0	none	2018-01-01	rest --method get --url {arm}{containerGroupId}/providers/Microsoft.Insights/metrics?api-version=2018-01-01&metricnames=CpuUsage -o json
+WORKPLACE-61	hosted-telemetry-workload-read	2.93.0	none	2024-05-01-preview	rest --method get --url {arm}{containerGroupId}?api-version=2024-05-01-preview -o json
+WORKPLACE-61	hosted-telemetry-outage-group-create	2.93.0	none	2024-11-01	rest --method put --url {arm}{resourceGroupId}?api-version=2024-11-01 --body @{regional_group_request} -o json
+WORKPLACE-62	hosted-support-resource-create	2.93.0	none	2025-07-01	rest --method put --url {arm}{virtualNetworkId}?api-version=2025-07-01 --body @{network_request} -o json
+WORKPLACE-62	hosted-support-approve	2.93.0	none	2026-11-01	rest --method put --url {arm}/ocean/tenants/{tenant}/supportGrants/{grant}?api-version=2026-11-01 --body @{scoped_support_approval} -o json
+WORKPLACE-62	hosted-support-receipt	2.93.0	none	2026-11-01	rest --method get --url {arm}/ocean/tenants/{tenant}/supportGrants/{grant}?api-version=2026-11-01 -o json
+WORKPLACE-62	hosted-support-read	2.93.0	none	2026-11-01	rest --method get --url {arm}/ocean/tenants/{tenant}/supportGrants/{grant}/diagnostic?api-version=2026-11-01 --skip-authorization-header --headers {opaqueSupportBearerHeader} -o json
+WORKPLACE-62	hosted-support-revoke	2.93.0	none	2026-11-01	rest --method delete --url {arm}/ocean/tenants/{tenant}/supportGrants/{grant}?api-version=2026-11-01 -o json
+WORKPLACE-62	hosted-support-activity	2.93.0	none	2015-04-01	rest --method get --url {arm}/subscriptions/{subscription}/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&%24filter={resourceTimestampFilter} -o json
+WORKPLACE-62	hosted-support-resource-delete	2.93.0	none	2025-07-01	rest --method delete --url {arm}{virtualNetworkId}?api-version=2025-07-01 -o json
+WORKPLACE-63	native-support-resource-create	2.93.0	none	2025-07-01	rest --method put --url {arm}{virtualNetworkId}?api-version=2025-07-01 --skip-authorization-header --headers {nativeTenantBearerHeader} --body @{network_request} -o json
+WORKPLACE-63	native-support-approve	2.93.0	none	2026-11-01	rest --method put --url {arm}/ocean/tenants/{tenant}/supportGrants/{grant}?api-version=2026-11-01 --skip-authorization-header --headers {nativeTenantBearerHeader} --body @{scoped_support_approval} -o json
+WORKPLACE-63	native-support-diagnostic	2.93.0	none	2026-11-01	rest --method get --url {arm}/ocean/tenants/{tenant}/supportGrants/{grant}/diagnostic?api-version=2026-11-01 --skip-authorization-header --headers {nativeSupportBearerHeader} -o json
+WORKPLACE-63	native-support-revoke	2.93.0	none	2026-11-01	rest --method delete --url {arm}/ocean/tenants/{tenant}/supportGrants/{grant}?api-version=2026-11-01 --skip-authorization-header --headers {nativeTenantBearerHeader} -o json
+WORKPLACE-63	native-support-activity	2.93.0	none	2015-04-01	rest --method get --url {arm}/subscriptions/{subscription}/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&%24filter={resourceTimestampFilter} --skip-authorization-header --headers {nativeTenantBearerHeader} -o json

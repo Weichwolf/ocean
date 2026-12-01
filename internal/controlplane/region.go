@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"regexp"
-	"slices"
 	"time"
 
 	"github.com/Weichwolf/ocean/internal/arm"
@@ -59,6 +58,9 @@ type regionConfig struct {
 	ManagedDirectories  *enrollment.Capacity       `json:"managedDirectories,omitempty"`
 	DirectoryFenceKey   string                     `json:"directoryFencePublicKeyFile,omitempty"`
 	RackProvisioning    *rackProvisioningConfig    `json:"rackProvisioning,omitempty"`
+	HostedWorkplace     *hostedRegionPolicy        `json:"hostedWorkplace,omitempty"`
+	DeletionLedgerEtcd  *etcdConfig                `json:"deletionLedgerEtcd,omitempty"`
+	AuditRetention      int64                      `json:"auditRetentionSeconds,omitempty"`
 }
 
 type etcdConfig struct {
@@ -84,6 +86,12 @@ func Load(path string) (config.Server, service.Hooks, error) {
 	}
 	if cfg.Region != nil && cfg.Region.DesktopLaunch != nil && cfg.HostEnrollment == nil {
 		return config.Server{}, service.Hooks{}, errors.New("desktop launch requires enrolled gateway hosts")
+	}
+	if cfg.Region != nil && cfg.Region.HostedWorkplace != nil && (cfg.Identity == nil || cfg.Identity.Onboarding == nil || cfg.Identity.Cloud == nil) {
+		return config.Server{}, service.Hooks{}, errors.New("hosted workplace requires operator and tenant onboarding identity")
+	}
+	if cfg.Region != nil && cfg.Region.HostedWorkplace != nil && cfg.Region.HostedWorkplace.DeletionLedger == nil {
+		return config.Server{}, service.Hooks{}, errors.New("hosted workplace requires a separate deletion ledger")
 	}
 	if cfg.Region != nil && cfg.Region.RackProvisioning != nil && cfg.HostEnrollment == nil {
 		return config.Server{}, service.Hooks{}, errors.New("rack provisioning requires host enrollment")
@@ -122,13 +130,6 @@ func Load(path string) (config.Server, service.Hooks, error) {
 		}
 	}
 	if cfg.Region != nil {
-		if cfg.Region.Telemetry != nil {
-			for _, endpoint := range cfg.Region.Telemetry.Etcd.Endpoints {
-				if slices.Contains(cfg.Region.Etcd.Endpoints, endpoint) {
-					return config.Server{}, service.Hooks{}, errors.New("telemetry requires separate etcd endpoints")
-				}
-			}
-		}
 		region, err := openRegion(*cfg.Region)
 		if err != nil {
 			return config.Server{}, service.Hooks{}, err
@@ -142,6 +143,10 @@ func Load(path string) (config.Server, service.Hooks, error) {
 				_ = region.close()
 				return config.Server{}, service.Hooks{}, err
 			}
+			if err := region.validateHostedInventory(inventory); err != nil {
+				_ = region.close()
+				return config.Server{}, service.Hooks{}, err
+			}
 			hosts = authority
 			hooks.Startup = func(ctx context.Context) error {
 				if err := region.bootstrap(ctx); err != nil {
@@ -152,6 +157,13 @@ func Load(path string) (config.Server, service.Hooks, error) {
 		}
 		if cfg.Region.OperationController == nil || *cfg.Region.OperationController {
 			hooks.Reconcile = func(ctx context.Context, logger *slog.Logger) {
+				if region.deletionLedger != nil {
+					go region.reconcileHostedOffboarding(ctx, logger)
+					go region.reconcileHostedIdentity(ctx, logger, compatibility.SuspendHostedRealm)
+				}
+				if region.auditRetention != 0 {
+					go region.reconcileAuditRetention(ctx, logger)
+				}
 				if cfg.Region.GeoReplicaSets {
 					go region.reconcileGeoReplicaSets(ctx, logger)
 				}
@@ -180,6 +192,35 @@ func Load(path string) (config.Server, service.Hooks, error) {
 				if err := compatibility.EnableOnboarding(*cfg.Identity.Onboarding, region); err != nil {
 					_ = region.close()
 					return config.Server{}, service.Hooks{}, err
+				}
+			}
+			if region.hosted != nil {
+				if err := compatibility.EnablePlacementPolicies(region); err != nil {
+					_ = region.close()
+					return config.Server{}, service.Hooks{}, err
+				}
+			}
+			if region.deletionLedger != nil {
+				if err := compatibility.EnableHostedOffboarding(region); err != nil {
+					_ = region.close()
+					return config.Server{}, service.Hooks{}, err
+				}
+				if region.storage != nil {
+					if err := compatibility.EnableHostedFilePurge(region); err != nil {
+						_ = region.close()
+						return config.Server{}, service.Hooks{}, err
+					}
+				}
+				if err := compatibility.EnableHostedExport(region); err != nil {
+					_ = region.close()
+					return config.Server{}, service.Hooks{}, err
+				}
+				if region.hosted.Support != nil {
+					support := region.hosted.Support
+					if err := compatibility.EnableHostedSupport(support.ClientID, support.AuthContext, region); err != nil {
+						_ = region.close()
+						return config.Server{}, service.Hooks{}, err
+					}
 				}
 			}
 			if cfg.Region.ManagedDirectories != nil {
@@ -275,6 +316,9 @@ type Region struct {
 	vms               *vmControl
 	desktopLaunch     *desktopLaunchControl
 	telemetry         *telemetryControl
+	hosted            *hostedRegionPolicy
+	deletionLedger    *hostedLedger
+	auditRetention    time.Duration
 	cost              *costManagementControl
 	rack              *rackProvisioning
 	cell              string
@@ -283,6 +327,20 @@ type Region struct {
 func openRegion(cfg regionConfig) (*Region, error) {
 	if !identifier.MatchString(cfg.Name) || !identifier.MatchString(cfg.InitialCell) {
 		return nil, errors.New("region name and initialCell must be lowercase identifiers")
+	}
+	if err := cfg.HostedWorkplace.validate(); err != nil {
+		return nil, err
+	}
+	telemetryPool, err := cfg.telemetryPool()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.HostedWorkplace != nil && (cfg.Workloads == nil || !cfg.HostedWorkplace.allowsPlacement(cfg.Workloads.DefaultPlacement.Pools)) {
+		return nil, errors.New("the hosted region requires default placement in its approved operator pools")
+	}
+	auditRetention, err := configuredAuditRetention(cfg.AuditRetention)
+	if err != nil {
+		return nil, err
 	}
 	if cfg.CostManagement != nil && (cfg.Telemetry == nil || cfg.Workloads == nil) {
 		return nil, errors.New("cost management requires workload execution and the independent telemetry store")
@@ -343,30 +401,44 @@ func openRegion(cfg regionConfig) (*Region, error) {
 		return nil, err
 	}
 	root := "/ocean/v1/regions/" + cfg.Name
-	keys, values := initialRecords(root, cfg.Name, cfg.InitialCell)
+	keys, values := initialRecords(root, cfg.Name, cfg.InitialCell, cfg.HostedWorkplace)
 	client, err := clientv3.New(connection)
 	if err != nil {
 		return nil, fmt.Errorf("open regional etcd client: %w", err)
 	}
-	telemetry, err := openTelemetry(cfg.Telemetry)
+	telemetry, err := openTelemetry(cfg.Telemetry, telemetryPool)
 	if err != nil {
 		_ = client.Close()
 		return nil, fmt.Errorf("open telemetry backend: %w", err)
 	}
 	region := &Region{name: cfg.Name, client: client, telemetry: telemetry, cost: cost, root: root, keys: keys, values: values, publicIPv4: publicIPv4,
 		gatewayControl: gatewayControl, wireGuard: wireGuard, ipsec: ipsec, workloads: workloads, storage: storage, cell: cfg.InitialCell,
-		directoryFencer: directoryFencer, vms: vms, desktopLaunch: desktopLaunch, smb: smbMembers, rack: rackProvisioning}
+		directoryFencer: directoryFencer, vms: vms, desktopLaunch: desktopLaunch, smb: smbMembers, rack: rackProvisioning,
+		auditRetention: auditRetention, hosted: cfg.HostedWorkplace}
+	region.deletionLedger, err = cfg.openDeletionLedger(root)
+	if err != nil {
+		_ = region.close()
+		return nil, err
+	}
 	if cfg.ManagedDirectories != nil {
 		region.directoryCapacity = *cfg.ManagedDirectories
 	}
 	return region, nil
 }
 
-func initialRecords(root, name, cell string) ([2]string, [2]string) {
+func initialRecords(root, name, cell string, hosted *hostedRegionPolicy) ([2]string, [2]string) {
+	if hosted != nil && (hosted.Telemetry != nil || hosted.Support != nil) {
+		// Optional hosted approvals have independent records so an existing
+		// region can enable them without replacing its topology metadata.
+		topology := *hosted
+		topology.Telemetry, topology.Support = nil, nil
+		hosted = &topology
+	}
 	region := struct {
-		Name        string `json:"name"`
-		InitialCell string `json:"initialCell"`
-	}{Name: name, InitialCell: cell}
+		Name            string              `json:"name"`
+		InitialCell     string              `json:"initialCell"`
+		HostedWorkplace *hostedRegionPolicy `json:"hostedWorkplace,omitempty"`
+	}{Name: name, InitialCell: cell, HostedWorkplace: hosted}
 	cellRecord := struct {
 		Name   string `json:"name"`
 		Region string `json:"region"`
@@ -388,6 +460,20 @@ func (region *Region) bootstrap(ctx context.Context) error {
 		if err := region.verify(result); err != nil {
 			return err
 		}
+	}
+	if region.deletionLedger != nil {
+		if err := region.replayHostedOffboarding(ctx, result.Header.ClusterId); err != nil {
+			return err
+		}
+	}
+	if err := region.bootstrapAuditRetention(ctx); err != nil {
+		return err
+	}
+	if err := region.bootstrapHostedTelemetry(ctx); err != nil {
+		return err
+	}
+	if err := region.bootstrapHostedSupport(ctx); err != nil {
+		return err
 	}
 	if err := region.bootstrapPublicIPPool(ctx); err != nil {
 		return err
@@ -430,7 +516,13 @@ func (region *Region) ready(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return region.verify(result)
+	if err := region.verify(result); err != nil {
+		return err
+	}
+	if region.deletionLedger != nil {
+		return region.deletionLedger.check(ctx, result.Header.ClusterId)
+	}
+	return nil
 }
 
 func (region *Region) verify(result *clientv3.TxnResponse) error {
@@ -451,8 +543,7 @@ func (cfg etcdConfig) clientConfig() (clientv3.Config, error) {
 		return clientv3.Config{}, errors.New("region.etcd.endpoints is required")
 	}
 	for _, endpoint := range cfg.Endpoints {
-		parsed, err := url.Parse(endpoint)
-		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		if !validEtcdOrigin(endpoint) {
 			return clientv3.Config{}, errors.New("etcd endpoints must be HTTPS origins")
 		}
 	}
@@ -478,4 +569,9 @@ func (cfg etcdConfig) clientConfig() (clientv3.Config, error) {
 			MinVersion:   tls.VersionTLS12,
 		},
 	}, nil
+}
+
+func validEtcdOrigin(endpoint string) bool {
+	parsed, err := url.Parse(endpoint)
+	return err == nil && parsed.Scheme == "https" && parsed.Hostname() != "" && parsed.User == nil && endpoint == "https://"+parsed.Host
 }

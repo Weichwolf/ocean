@@ -101,6 +101,14 @@ func (j *joinClient) applyVolumeMount(ctx context.Context, backend storage.Backe
 		if err != nil || exists && status.Running {
 			return err
 		}
+		if task.Suspend {
+			for _, suffix := range []string{"-storage", "-telemetry"} {
+				status, exists, err := inspectContainer(ctx, name+suffix, podman)
+				if err != nil || exists && status.Running {
+					return err
+				}
+			}
+		}
 		if err := backend.Unmount(ctx, task.VolumeID); err != nil {
 			return err
 		}
@@ -146,7 +154,7 @@ func (j *joinClient) volumeMountAssignments(ctx context.Context) ([]storage.Moun
 	for _, task := range page.Mounts {
 		if !storage.ValidID(task.VolumeID) || !storage.ValidID(task.PlacementID) || !storage.ValidID(task.Generation) ||
 			!storage.ValidID(task.TenantID) || !storage.ValidID(task.SubscriptionID) || !storage.ValidID(task.Revision) || task.Remove && len(task.VolumeKey) != 0 ||
-			!task.Remove && len(task.VolumeKey) != storage.KeySize {
+			!task.Remove && (task.Suspend || len(task.VolumeKey) != storage.KeySize) {
 			return nil, errors.New("invalid encrypted volume mount assignment")
 		}
 	}
@@ -155,7 +163,7 @@ func (j *joinClient) volumeMountAssignments(ctx context.Context) ([]storage.Moun
 
 func (j *joinClient) sendUnmountReceipt(ctx context.Context, task storage.MountTask) error {
 	receipt := storage.UnmountReceipt{VolumeID: task.VolumeID, TenantID: task.TenantID, SubscriptionID: task.SubscriptionID,
-		PlacementID: task.PlacementID, Generation: task.Generation, Revision: task.Revision}
+		PlacementID: task.PlacementID, Generation: task.Generation, Revision: task.Revision, Suspend: task.Suspend}
 	body, _ := json.Marshal(receipt)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, j.url()+"/volume-unmounts", bytes.NewReader(body))
 	if err != nil {

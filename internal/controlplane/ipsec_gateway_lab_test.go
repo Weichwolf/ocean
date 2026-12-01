@@ -28,7 +28,7 @@ func TestIPsecRegionalLifecycle(t *testing.T) {
 	r := openLabRegion(t)
 	name := "ipsec-test-" + operationID()
 	r.root = "/ocean/v1/regions/" + name
-	r.keys, r.values = initialRecords(r.root, name, "cell-1")
+	r.keys, r.values = initialRecords(r.root, name, "cell-1", nil)
 	t.Cleanup(func() {
 		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()

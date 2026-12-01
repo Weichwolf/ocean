@@ -36,6 +36,11 @@ type Compatibility struct {
 	signingKeys    sync.Map
 	subscriptions  *subscriptionReader
 	onboarding     *onboarding
+	placement      PlacementPolicyStore
+	offboarding    HostedOffboardingStore
+	filePurge      HostedFilePurgeStore
+	hostedExport   HostedExportStore
+	hostedSupport  *hostedSupport
 	directories    ManagedDirectoryStore
 }
 
@@ -141,6 +146,27 @@ func (c *Compatibility) Handler() http.Handler {
 		mux.HandleFunc("GET /ocean/tenants/{tenant}/directory/webApplications/{application}", c.managedDirectory)
 		mux.HandleFunc("PUT /ocean/tenants/{tenant}/directory/webApplications/{application}", c.managedDirectory)
 	}
+	if c.placement != nil {
+		mux.HandleFunc("GET /ocean/tenants/{tenant}/placementPolicy", c.tenantPlacementPolicy)
+		mux.HandleFunc("PUT /ocean/tenants/{tenant}/placementPolicy", c.tenantPlacementPolicy)
+	}
+	if c.offboarding != nil {
+		mux.HandleFunc("GET /ocean/tenants/{tenant}/offboarding", c.hostedOffboarding)
+		mux.HandleFunc("PUT /ocean/tenants/{tenant}/offboarding", c.hostedOffboarding)
+	}
+	if c.filePurge != nil {
+		mux.HandleFunc("GET /ocean/tenants/{tenant}/fileSharePurges/{decision}", c.hostedFilePurge)
+		mux.HandleFunc("PUT /ocean/tenants/{tenant}/fileSharePurges/{decision}", c.hostedFilePurge)
+	}
+	if c.hostedExport != nil {
+		mux.HandleFunc("GET /ocean/tenants/{tenant}/dataExport", c.tenantDataExport)
+	}
+	if c.hostedSupport != nil {
+		mux.HandleFunc("PUT /ocean/tenants/{tenant}/supportGrants/{grant}", c.manageHostedSupport)
+		mux.HandleFunc("GET /ocean/tenants/{tenant}/supportGrants/{grant}", c.manageHostedSupport)
+		mux.HandleFunc("DELETE /ocean/tenants/{tenant}/supportGrants/{grant}", c.manageHostedSupport)
+		mux.HandleFunc("GET /ocean/tenants/{tenant}/supportGrants/{grant}/diagnostic", c.readHostedSupport)
+	}
 	return mux
 }
 
@@ -148,6 +174,9 @@ func (c *Compatibility) discover(w http.ResponseWriter, r *http.Request) {
 	tenant := r.PathValue("tenant")
 	if !tenantID.MatchString(tenant) {
 		http.NotFound(w, r)
+		return
+	}
+	if !c.admitHostedOAuth(w, r, tenant) {
 		return
 	}
 	issuer := c.provider + "/realms/" + tenant
@@ -177,6 +206,9 @@ func (c *Compatibility) device(w http.ResponseWriter, r *http.Request) {
 	tenant := r.PathValue("tenant")
 	if !tenantID.MatchString(tenant) {
 		http.NotFound(w, r)
+		return
+	}
+	if !c.admitHostedOAuth(w, r, tenant) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxOIDCBody)
@@ -267,7 +299,9 @@ func matches(data map[string]json.RawMessage, field, want string) bool {
 
 func jsonString(raw json.RawMessage) string {
 	var value string
-	_ = json.Unmarshal(raw, &value)
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return ""
+	}
 	return value
 }
 

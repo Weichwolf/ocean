@@ -257,7 +257,7 @@ func packagedIPsecRegion(t *testing.T, ctx context.Context, private string, tena
 	t.Helper()
 	r := openLabRegion(t)
 	r.root = "/ocean/v1/regions/ipsec-profile-" + operationID()
-	r.keys, r.values = initialRecords(r.root, r.name, r.cell)
+	r.keys, r.values = initialRecords(r.root, r.name, r.cell, nil)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
