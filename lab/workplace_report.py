@@ -4,10 +4,51 @@
 import argparse
 import csv
 import json
+import shlex
 from pathlib import Path
 
+from keycloak import DEST as KEYCLOAK, REPLICAS
+from prepare_storage_provider import WORKERS
+from prepare_workplace_sso import controllers, directory_exec
+from region import DEST, NODES, OPERATOR, ssh
+from storage import NODES as STORAGE_NODES
+from verify_workplace_debian import GUEST
 
-def report(state):
+
+def native_versions(state, scope):
+    def packages(node, names):
+        query = shlex.join(["dpkg-query", "-W", "-f=${Package}\t${Version}\n", *names])
+        for line in ssh(state, node, query, timeout=12).decode().splitlines():
+            package, version = line.split("\t", maxsplit=1)
+            yield node, package, version
+
+    for node, names in (
+        (OPERATOR, ("azure-cli",)),
+        (GUEST, ("adcli", "chromium", "firefox-esr", "freerdp3-x11", "krb5-user", "smbclient", "sssd-ad")),
+        (WORKERS[0], ("qemu-system-x86", "samba", "winbind")),
+        (next(iter(STORAGE_NODES)), ("ceph-common",)),
+        (next(iter(NODES)), ("patroni", "postgresql-17")),
+    ):
+        yield from packages(node, names)
+    debian = ssh(state, GUEST, "cat /etc/debian_version", timeout=12).decode().strip()
+    yield GUEST, "Debian", debian
+    keycloak = next(iter(REPLICAS))
+    artifact = ssh(state, keycloak, f"find {KEYCLOAK}/keycloak-*/lib -name 'org.keycloak.keycloak-core-*.jar' -printf '%f\\n'",
+                   timeout=12).decode().strip()
+    if not artifact.startswith("org.keycloak.keycloak-core-") or not artifact.endswith(".jar") or "\n" in artifact:
+        raise RuntimeError("the native Keycloak distribution has no versioned server core artifact")
+    yield keycloak, "Keycloak", artifact.removeprefix("org.keycloak.keycloak-core-").removesuffix(".jar")
+    management = next(iter(NODES))
+    version = ssh(state, management, f"{DEST}/bin/etcd --version", timeout=12).decode().splitlines()[0]
+    yield management, "etcd", version.removeprefix("etcd Version: ")
+    writer = next(peer for peer in scope["controllers"] if peer["writer"])
+    worker, container = controllers(state, scope)[writer["dnsName"]]
+    version = directory_exec(state, worker, container,
+                             'import subprocess; subprocess.run(["/usr/sbin/smbd", "--version"], check=True)', "")
+    yield worker, "Samba AD", version.decode().strip().removeprefix("Version ")
+
+
+def report(state, capture_versions=False):
     evidence = state / "evidence"
     rows = []
 
@@ -80,13 +121,31 @@ def report(state):
              "| Case | Measurement | Time (ms) | Limit (ms) | Timing |", "| --- | --- | ---: | ---: | --- |"]
     lines.extend(f"| WORKPLACE-{case} | {name} | {time} | {maximum} | {status} |"
                  for case, name, time, maximum, status in sorted(rows))
+    if capture_versions or (evidence / "workplace-versions.tsv").is_file():
+        versions = evidence / "workplace-versions.tsv"
+        if capture_versions:
+            components = list(native_versions(state, directory["directory"]))
+            windows = evidence_file("windows-core")
+            if windows:
+                components.append(("server-core", "Windows Server 2025 Core", windows["build"]))
+            with versions.open("w", newline="") as stream:
+                table = csv.writer(stream, delimiter="\t", lineterminator="\n")
+                table.writerow(("lab_role", "component", "version"))
+                table.writerows(components)
+        with versions.open(newline="") as stream:
+            table = csv.reader(stream, delimiter="\t")
+            next(table)
+            lines += ["", "## Native components", "", "| Lab role | Component | Version |", "| --- | --- | --- |"]
+            lines.extend(f"| {role} | {component} | {version} |" for role, component, version in table)
     (evidence / "workplace-measurements.md").write_text("\n".join(lines) + "\n")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", required=True, type=Path)
-    report(parser.parse_args().state.resolve(strict=True))
+    parser.add_argument("--capture-versions", action="store_true")
+    args = parser.parse_args()
+    report(args.state.resolve(strict=True), args.capture_versions)
 
 
 if __name__ == "__main__":

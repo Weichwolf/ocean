@@ -42,7 +42,7 @@ def verify(state):
     ssh(state, GUEST, shlex.join(["rm", "-f", "--", cookie+".secret", cookie+".support.secret"]))
     proof = result | {"noWritableVMMaps": True, "noMountedShares": True, "browserFixturesCleared": True}
     (evidence / "workplace-cleanup.json").write_text(json.dumps(proof, indent=2) + "\n")
-    report(state)
+    report(state, capture_versions=True)
     print("Azure CLI removed the workplace compute and file assets. Both workers released their writer mappings.")
 
 

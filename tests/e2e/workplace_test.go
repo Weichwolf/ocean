@@ -32,7 +32,8 @@ func workplaceSteps(options labOptions) []harness.Step {
 	recovery := regional(options, "workplace-recovery", "verify_workplace_recovery.py",
 		[]string{"WORKPLACE-73"}, []string{"workplace-recovery.json"})
 	cleanup := regional(options, "workplace-cleanup", "verify_workplace_cleanup.py",
-		[]string{"WORKPLACE-74"}, []string{"workplace-cleanup.json", "workplace-measurements.md", "workplace-measurements.tsv"})
+		[]string{"WORKPLACE-74"}, []string{"workplace-cleanup.json", "workplace-measurements.md",
+			"workplace-measurements.tsv", "workplace-versions.tsv"})
 	steps := []harness.Step{tenants, directory, debian, core, desktops, web, files, interactive, policy, recovery, cleanup}
 	for i := range steps {
 		steps[i].LabProfile = "workplace"

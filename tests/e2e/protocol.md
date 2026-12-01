@@ -605,12 +605,15 @@ same signed callback within 45 seconds. Publication must complete
 within 150 seconds and each MFA browser flow within 55 seconds.
 
 `WORKPLACE-70` joins the private Samba member with a scoped machine
-authorization. On the enrolled file worker, the service publishes two
-encrypted RBD shares with one existing staff group each. The Debian
-observer obtains fresh Kerberos tickets and probes the actual SMB3
-data path. Each share has a 120-second publication budget. Each
-personal readback and crossed denial has a 30-second budget. The
-evidence retains the random checkpoint identity and checksum.
+authorization. The file worker enrolls its named computer with adcli,
+applies the temporary machine credential with Samba's offline join API,
+and verifies the live secure channel before closing the authorization.
+The worker publishes two encrypted RBD shares with one existing staff
+group each. The Debian observer obtains fresh Kerberos tickets and
+probes the actual SMB3 data path. Each share has a 120-second
+publication budget. Each personal readback and crossed denial has a
+30-second budget. The evidence retains the random checkpoint identity
+and checksum.
 
 `WORKPLACE-71` connects from the joined Debian observer using the native
 FreeRDP client and a pinned XRDP certificate. Each desktop presents
@@ -652,7 +655,8 @@ identity evidence until the lab has been archived.
 
 The run collects the English Markdown report and the case TSV with
 commands, evidence and verdicts. The cleanup step includes a separate
-Markdown and TSV export of the native timings and predeclared bounds.
+Markdown and TSV export of the native timings and predeclared bounds,
+plus a TSV of observed native package and server versions.
 
 ```sh
 OCEAN_E2E_PROFILE=workplace OCEAN_E2E_STATE="$LAB_STATE" \
