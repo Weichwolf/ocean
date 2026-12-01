@@ -164,6 +164,9 @@ func (s *Service) approvedOffer(farm string, offer advertisement) bool {
 }
 
 func (s *Service) Reconcile(ctx context.Context, logger *slog.Logger) {
+	var placements sync.WaitGroup
+	placements.Go(func() { s.reconcileOutboundPlacements(ctx, logger) })
+	defer placements.Wait()
 	ticker := time.NewTicker(4 * time.Second)
 	defer ticker.Stop()
 	for {

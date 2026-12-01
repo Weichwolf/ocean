@@ -26,6 +26,9 @@ func resilienceSteps(options labOptions) []harness.Step {
 	geoPlacement := probe("geo-placement-target", options.geo, "OCEAN_E2E_GEO_STATE", "verify_geo_placements.py",
 		[]string{"FED-06"}, []string{"geo-placement.json"})
 	geoPlacement.LabProfile = "geo-4x4"
+	geoARM := probe("geo-arm-replica-set", options.geo, "OCEAN_E2E_GEO_STATE", "verify_geo_replica_sets.py",
+		[]string{"FED-07"}, []string{"geo-replica-sets.json"})
+	geoARM.LabProfile = "geo-4x4"
 	return []harness.Step{
 		regional(options, "local-replicas", "verify_replica_sets.py", []string{"SCALE-01", "HA-01"}, []string{"replica-sets.json"}),
 		regional(options, "partition-and-writer-fence", "verify_storage_mounts.py", []string{"HA-01", "HA-02"},
@@ -39,6 +42,7 @@ func resilienceSteps(options labOptions) []harness.Step {
 		geoQuorums,
 		geoMesh,
 		geoPlacement,
+		geoARM,
 	}
 }
 

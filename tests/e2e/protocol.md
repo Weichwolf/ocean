@@ -50,6 +50,7 @@ Keep workload source and runtime configuration beside each Containerfile. Keep l
 | `geo-ingress` | Exercise both public HTTPS edges with fresh and cached DNS after one origin farm loses both WireGuard paths |
 | `geo-kvm-quorums` | Expand four independent three-voter KVM farms by enrolling a fourth worker and verify management gateway recovery |
 | `geo-placement` | Verify stateless target admission, cold reservations, activation and partition behavior over the paired KVM mesh |
+| `geo-arm` | Provision fixed geo replicas from one home ARM endpoint and confirm deferred retirement and quota release |
 | `ipsec-gateway` | Check IKEv2 peer authentication, routed traffic, forwarding expiry, and cleanup in a disposable Debian KVM guest |
 | `ipsec-control` | Check regional VPN reservations, assignment authorization, status freshness, and teardown against real etcd |
 | `ipsec-profile` | Create and remove VPN resources with stock Azure CLI and verify the installed gateway worker against a native strongSwan peer |
@@ -170,6 +171,26 @@ authenticated retirement request receives HTTP 503 and the HTTP fixture
 continues serving. The probe restores heartbeats, retires the allocation
 and exercises the recovered quota. The scaling-policy API and automatic
 multi-farm reconciliation are qualified separately by `PROFILE-06`.
+
+### Geo replica sets through ARM
+
+Run `FED-07` on the paired `geo-4x4` KVM lab after preparing PostgreSQL,
+Keycloak and the pinned Azure CLI in farm 1. The probe sets up target
+grants and real enrolled compute agents in farms 3 and 4. All resource
+requests use the `FED-07` rows in the CLI contract matrix.
+
+```sh
+OCEAN_E2E_PROFILE=geo-arm OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+The probe checks the fixed placement, replay and target rejection from
+`az rest`, then reads the two live workloads through their private
+endpoints. During an injected loss of target authority it requests
+deletion, verifies the absence of new outgoing intents and verifies
+that both workloads still serve. Recovery must remove the ARM resource
+and release quota in both targets. CPU-driven scaling, public ingress
+and physical qualification retain their separate acceptance gates.
 
 ### Other profile probes
 

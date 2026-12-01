@@ -305,6 +305,38 @@ record to reject delayed activation requests. A loss of both authority
 leases holds existing workloads and quota until federation recovers.
 [Target placement protocol](../tests/e2e/protocol.md#federated-target-placement)
 
+### Home-farm geo replica sets
+
+Enable `region.geoReplicaSets` on the home ARM replicas. The tenant
+creates `Ocean.Compute/geoReplicaSets` with API version `2026-11-01`.
+Use the home farm for `location` and name two to four paired target
+farms with their grants in `properties.targets`. The `replicas` and
+`standby` fields define the fixed distribution and reserved capacity.
+The target configuration maps each grant to the home subscription and
+qualifies its approved runtime template and private subnet. Tenant
+ARM permissions apply at the home resource group.
+
+```json
+{
+  "location": "farm-1",
+  "properties": {
+    "targets": [
+      {"farm": "farm-3", "grant": "geo-web", "replicas": 1, "standby": 1},
+      {"farm": "farm-4", "grant": "geo-web", "replicas": 1, "standby": 1}
+    ]
+  }
+}
+```
+
+The controller reserves all slots before promotion. A fixed distribution
+update can rebalance active and standby slots within the admitted capacity.
+Promotions must take effect before any corresponding demotions. The home
+quorum stores the intents, and both gateways deliver them with the same
+allocation IDs and generations. Fresh target observations are required
+before changing placements. Deletion waits for confirmed retirement in
+every target. The public provider and the local test matrix exercise the
+fixed profile. [Home-farm ARM protocol](../tests/e2e/protocol.md#geo-replica-sets-through-arm)
+
 ## Regional management stack
 
 Build the binaries and start a fresh `single-farm-3` lab as shown above. Obtain the [etcd v3.6.17 Linux AMD64 archive](https://github.com/etcd-io/etcd/releases/tag/v3.6.17). The deploy script checks its SHA-256 before installing the binaries. Run the deploy and fault checks locally on the Debian host.

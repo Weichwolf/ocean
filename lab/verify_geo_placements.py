@@ -35,11 +35,15 @@ ETCD_ROOT = "/ocean/v1/regions/farm-2"
 
 
 def fixture(state):
-    farm = Farm(TARGET)
     grant = {"home": "farm-1", "homeTenant": TENANT, "homeSubscription": HOME_SUB, "targetTenant": TENANT, "targetSubscription": TARGET_SUB,
              "resourceGroup": GROUP, "subnetId": SUBNET, "prefix": PREFIX, "limit": 1,
              "container": {"image": pinned_image("aci-helloworld"), "ports": [{"port": 80, "protocol": "TCP"}],
                            "resources": {"requests": {"cpu": 0.25, "memoryInGB": 0.125}}}}
+    seed_target(state, Farm(TARGET), grant)
+    return grant
+
+
+def seed_target(state, farm, grant):
     with tempfile.TemporaryDirectory(prefix="ocean-route-placement-") as directory:
         binary = Path(directory) / "inputs.test"
         run(["go", "test", "-mod=readonly", "-tags=e2e", "-trimpath", "-c", "-o", binary, "./internal/controlplane"], timeout=180)
@@ -50,27 +54,30 @@ def fixture(state):
     capture = f"result=$({shlex.join(command)}) || {{ printf '%s\\n' \"$result\" >&2; exit 1; }}; printf '%s\\n' \"$result\""
     output = ssh(state, farm.operator, capture, json.dumps(grant).encode())
     require(b"PASS" in output, f"the target fixtures failed: {output.decode(errors='replace')}")
-    return grant
 
 
 def prepare(state, grant):
-    farm = Farm(TARGET)
+    prepare_target(state, TARGET, {GRANT: grant})
+
+
+def prepare_target(state, number, grants):
+    farm = Farm(number)
     sealing_key = state / farm.enrollment_dir / "geo-workload-secrets.key"
     if not sealing_key.exists():
         with os.fdopen(os.open(sealing_key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
             file.write(secrets.token_bytes(32))
     publish(state, workloads={"defaultPlacement": {"pools": ["lab-default"], "quota": {"cpuMillis": 500, "memoryMiB": 256}}},
             workload_key=sealing_key, farm=farm)
-    worker = node(TARGET, 4)
+    worker = node(number, 4)
     config = {**NETWORK, "protectedPrefixes": [prefix for prefix in NETWORK["protectedPrefixes"] if prefix != "10.232.0.0/16"]}
     upload(state, worker, {"workload-network.json": json.dumps(config).encode()}, "/etc/ocean-agent")
     ssh(state, worker, f"sudo systemctl enable --now {SERVICE}")
     wait_ready(state, worker)
     federation = (ROOT / "bin/ocean-federation").read_bytes()
     for path in PATHS:
-        target = gateway(TARGET, path)
+        target = gateway(number, path)
         configuration = json.loads(ssh(state, target, f"cat {DEST}/federation.json"))
-        configuration["placementGrants"] = {GRANT: grant}
+        configuration["placementGrants"] = grants
         upload(state, target, {"bin/ocean-federation.next": federation, "federation.json": json.dumps(configuration).encode()}, DEST)
         ssh(state, target, f"sudo mv {DEST}/bin/ocean-federation.next {DEST}/bin/ocean-federation && sudo systemctl restart ocean-mesh-federation")
 

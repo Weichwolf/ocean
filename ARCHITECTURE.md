@@ -291,8 +291,11 @@ The stateless target admission path binds a home subscription to a
 locally approved template, subnet and replica limit. Both gateways use
 the same regional quota transaction. The workload controller holds one
 regional reservation across standby and activation and defers changes
-while the home authority is unreachable. The geo scaling profile also
-requires home-side scheduling across approved target capacities. Stateful takeover requires an
+while the home authority is unreachable. The home ARM scheduler
+coordinates fixed active and standby slots through durable intents on
+both mesh gateways. It requires fresh target observations before moving
+past reservations or finishing retirement. The geo scaling profile also
+requires demand-driven placement changes. Stateful takeover requires an
 acceptable recovery point and confirmed fencing before ownership moves.
 
 The KVM lab runs four separate three-voter regional quorums and adds a
