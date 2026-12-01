@@ -436,7 +436,9 @@ The external clients offer four requests per second each to the ACI
 and Functions workloads throughout the fault campaign. Every phase
 records attempted and successful requests, p95 and maximum latency, and
 the longest consecutive unavailable window at that rate. Successful
-requests have a one-second p95 and a four-second maximum. The
+responses must meet a one-second p95. The HTTP client allows four
+seconds per request starting at its scheduled dispatch time. Responses
+that miss that deadline are failed attempts. The
 [development profile](testdata/development-profile.json) defines the
 separate interruption and recovery limits. Management, identity,
 gateway, external path, restore, and maintenance workloads allow a

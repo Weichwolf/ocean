@@ -88,7 +88,7 @@ class Traffic:
                 limit = self.limits["maxUnavailabilityMilliseconds"][phase]
                 require(gap <= limit and p95_ms <= self.fixture.limits["httpP95Milliseconds"] and
                         max_ms <= self.fixture.limits["httpMaxMilliseconds"],
-                        f"{kind} exceeded {phase} bounds: unavailable for {gap} ms, p95 {p95_ms} ms")
+                        f"{kind} exceeded {phase} bounds: unavailable for {gap} ms, p95 {p95_ms} ms, max {max_ms} ms")
                 result[kind] = {"attempted": len(selected), "succeeded": len(successes), "failed": len(selected)-len(successes),
                                 "p95Milliseconds": round(p95_ms, 2), "maxMilliseconds": round(max_ms, 2),
                                 "maxUnavailabilityMilliseconds": gap,

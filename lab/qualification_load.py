@@ -11,27 +11,34 @@ from threading import BoundedSemaphore
 import time
 
 
-def probe(args, marker, scheduled):
+def probe(args, marker, scheduled, limit_ms):
     started = time.monotonic()
     scheduled_wall = round((time.time() + scheduled - started) * 1000)
-    try:
-        result = subprocess.run(["curl", "--noproxy", "*", "--silent", "--show-error", "--max-time", "4",
-                                 "--max-filesize", "65536", "-w", "\n%{http_code}", *args], capture_output=True, timeout=5)
-    except subprocess.TimeoutExpired:
-        success = False
-    else:
-        body, _, code = result.stdout.rpartition(b"\n")
-        success = result.returncode == 0 and code == b"200" and marker.encode() in body
-    return {"scheduledUnixMs": scheduled_wall, "milliseconds": round((time.monotonic() - max(started, scheduled))*1000, 2),
-            "dispatchDelayMilliseconds": round(max(0, started - scheduled)*1000, 2),
+    delay = max(0, started - scheduled)
+    budget = limit_ms/1000 - delay
+    success = False
+    if budget >= 0.001:
+        try:
+            result = subprocess.run(["curl", "--noproxy", "*", "--silent", "--show-error", "--max-time", f"{budget:.3f}",
+                                     "--max-filesize", "65536", "-w", "\n%{http_code}", *args], capture_output=True, timeout=budget)
+        except subprocess.TimeoutExpired:
+            pass
+        else:
+            body, _, code = result.stdout.rpartition(b"\n")
+            success = result.returncode == 0 and code == b"200" and marker.encode() in body
+    execution_ms = round((time.monotonic() - max(started, scheduled))*1000, 2)
+    delay_ms = round(delay*1000, 2)
+    success = success and execution_ms + delay_ms <= limit_ms
+    return {"scheduledUnixMs": scheduled_wall, "milliseconds": execution_ms, "dispatchDelayMilliseconds": delay_ms,
             "success": success}
 
 
 def exercise(config):
     arguments, marker = config["curl"], config["marker"]
-    if any(not probe(arguments, marker, time.monotonic())["success"] for _ in range(2)):
-        raise RuntimeError("the observer did not reach the warm workload")
     limits = config["profile"]
+    deadline_ms = limits["httpMaxMilliseconds"]
+    if any(not probe(arguments, marker, time.monotonic(), deadline_ms)["success"] for _ in range(2)):
+        raise RuntimeError("the observer did not reach the warm workload")
     rate = limits["requestsPerSecondPerWorkload"]
     ready = config.get("readyFile")
     stop = Path(config["stopFile"]) if "stopFile" in config else None
@@ -56,7 +63,7 @@ def exercise(config):
                 samples.append({"scheduledUnixMs": round((wall_started + index / rate) * 1000),
                                 "milliseconds": 0, "dispatchDelayMilliseconds": 0, "success": False})
                 continue
-            job = pool.submit(probe, arguments, marker, at)
+            job = pool.submit(probe, arguments, marker, at, deadline_ms)
             if stop:
                 job.add_done_callback(lambda _: capacity.release())
             work.append(job)
