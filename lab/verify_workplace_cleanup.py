@@ -33,13 +33,15 @@ def verify(state):
             rows = json.loads(ssh(state, worker, "sudo rbd device list --format json", timeout=8))
             if any(row["name"] in disks for row in rows):
                 raise RuntimeError("an enrolled worker retained a released writable VM disk")
-        vault = ssh(state, WORKERS[0], "findmnt -n -o TARGET --list", timeout=8).decode().splitlines()
-        if any(path.startswith("/srv/ocean-smb/volumes/vol-") for path in vault):
-            raise RuntimeError("the file service retained an unpublished personal share mount")
+            vault = ssh(state, worker, "findmnt -n -o TARGET --list", timeout=8).decode().splitlines()
+            if any(path.startswith("/srv/ocean-smb/volumes/vol-") for path in vault):
+                raise RuntimeError("the file service retained an unpublished personal share mount")
 
     eventually(released, 25)
     cookie = f"/tmp/ocean-workplace-web-{scope['tenantId']}"
     ssh(state, GUEST, shlex.join(["rm", "-f", "--", cookie+".secret", cookie+".support.secret"]))
+    ssh(state, GUEST, "if sudo systemctl is-active --quiet ocean-workplace-desktop-relay.service; "
+        "then sudo systemctl stop ocean-workplace-desktop-relay.service; fi")
     proof = result | {"noWritableVMMaps": True, "noMountedShares": True, "browserFixturesCleared": True}
     (evidence / "workplace-cleanup.json").write_text(json.dumps(proof, indent=2) + "\n")
     report(state, capture_versions=True)

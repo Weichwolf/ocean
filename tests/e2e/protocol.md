@@ -643,7 +643,10 @@ controller, the active regional OAuth ingress, the native Samba file
 listener, and an eligible VM worker. A Support OIDC session and client
 SMB reads run throughout. The recovery bound is 25 seconds for directory
 sign-in, 20 seconds for the gateway, 40 seconds for the file service,
-and 180 seconds for the fenced VM and file reconnection. After the
+and 180 seconds for the fenced VM and file reconnection. After the first
+three faults, the CLI releases the completed Server Core fixture and
+its disk to reserve survivor capacity for both active desktops on the
+three-vCPU workers. After the
 compute partition, the original disk placement must remain until an
 out-of-band QEMU power-off proves the fence. Sign each affected writer,
 reject a forged signature, and verify the replacement placement and

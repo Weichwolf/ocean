@@ -7,6 +7,7 @@ import hashlib
 import json
 import secrets
 import shlex
+import subprocess
 import tempfile
 import threading
 import time
@@ -55,7 +56,7 @@ def active_fault(workloads, inject, outage_limit):
             try:
                 probe()
                 succeeded = True
-            except RuntimeError:
+            except (RuntimeError, subprocess.TimeoutExpired):
                 succeeded = False
             samples.append((started, time.monotonic(), succeeded))
             halt.wait(max(0, 1 - (time.monotonic()-started)))
@@ -232,6 +233,7 @@ def verify(state):
     scope = json.loads((evidence / "workplace-directory.json").read_text())["directory"]
     file_proof = json.loads((evidence / "workplace-files.json").read_text())
     desktops = json.loads((evidence / "workplace-desktop-placement.json").read_text())["desktops"]
+    server = json.loads((evidence / "workplace-windows-core.json").read_text())
     employees = json.loads(ssh(state, OPERATOR, shlex.join(["cat", (state / "workplace-fixture").read_text().strip()])))["employees"]
     thresholds = json.loads(POLICY.read_text())["recoveryMilliseconds"]
     member = file_proof["member"]
@@ -270,9 +272,17 @@ def verify(state):
             "directory": lambda: directory_fault(state, scope, thresholds["directory"], sign_in),
             "gateway": lambda: gateway_fault(state, web, thresholds["gateway"]),
             "fileService": lambda: file_fault(state, member, read, thresholds["fileService"]),
-            "vmHost": lambda: vm_fault(state, scope, desktops, member, employees, thresholds, inspect),
         }
-        proof = {name: active_fault(protocols, execute, thresholds["concurrent"][name]) for name, execute in faults.items()}
+        proof = {}
+        for name, execute in faults.items():
+            proof[name] = active_fault(protocols, execute, thresholds["concurrent"][name])
+            print(f"{name} {json.dumps(proof[name])}", flush=True)
+        released = json.loads(ssh(state, OPERATOR, shlex.join(operator + ["release-server-core"]),
+                                  json.dumps(server).encode(), timeout=90))
+        require(released["serverCoreFixtureReleased"], "the completed Server Core fixture still reserves failover capacity")
+        proof["vmHost"] = active_fault(
+            protocols, lambda: vm_fault(state, scope, desktops, member, employees, thresholds, inspect),
+            thresholds["concurrent"]["vmHost"]) | released
     finally:
         ssh(state, OPERATOR, shlex.join(["rm", "-rf", "--", cache]))
     (evidence / "workplace-recovery.json").write_text(json.dumps(proof, indent=2) + "\n")

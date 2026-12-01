@@ -27,7 +27,6 @@ from verify_workplace_tenants import POLICY
 GUEST_CONFIG = "/etc/ocean-desktop"
 SESSION_PROGRAM = "/usr/local/libexec/ocean-workplace-session"
 RELAY_ADDRESS = "10.84.56.61"
-RELAY_PORT = 18446
 
 
 def seed(state):
@@ -55,7 +54,7 @@ def native_guests(state, scope, desktops, signing):
         bindings.append({"tenantId": scope["tenantId"], "subscriptionId": scope["subscriptionId"],
                          "machineId": machine, "desktopId": vm["desktop"], "certificateSha256": fingerprint})
         conf = {"machineId": machine, "publicKey": base64.b64encode(public).decode(), "native": {
-            "region": f"https://{ARM}:{RELAY_PORT}", "caFile": f"{GUEST_CONFIG}/ca.pem",
+            "region": f"https://{ARM}", "caFile": f"{GUEST_CONFIG}/ca.pem",
             "certificateFile": f"{GUEST_CONFIG}/guest.pem", "keyFile": f"{GUEST_CONFIG}/guest.key",
         }}
         configurations[vm["name"]] = {f"{GUEST_CONFIG}/guest.json": json.dumps(conf).encode(),
@@ -79,9 +78,9 @@ def region_admission(state, scope, desktops):
         wait_api(state, node)
     # The private observer exposes the regional TLS endpoint to these test
     # guests. End-to-end TLS and the per-desktop certificate remain in use.
-    relay = shlex.join(["sudo", "systemd-run", "--collect", "--unit=ocean-workplace-rdp-relay", "--property=Nice=10",
-                        "/usr/bin/socat", f"TCP-LISTEN:{RELAY_PORT},bind={RELAY_ADDRESS},fork,reuseaddr", f"TCP:{VIP}:443"])
-    ssh(state, GUEST, "sudo systemctl is-active --quiet ocean-workplace-rdp-relay.service || " + relay)
+    relay = shlex.join(["sudo", "systemd-run", "--collect", "--unit=ocean-workplace-desktop-relay", "--property=Nice=10",
+                        "/usr/bin/socat", f"TCP-LISTEN:443,bind={RELAY_ADDRESS},fork,reuseaddr", f"TCP:{VIP}:443"])
+    ssh(state, GUEST, "sudo systemctl is-active --quiet ocean-workplace-desktop-relay.service || " + relay)
     return settings
 
 

@@ -99,7 +99,8 @@ def report(state, capture_versions=False):
     sessions = evidence_file("desktop-smb")
     if sessions:
         for session in sessions["observations"]:
-            metric("71", session["desktop"]+" "+session["role"]+" admission", session, "elapsedMilliseconds", "limitMilliseconds")
+            if session["allowed"]:
+                metric("71", session["desktop"]+" "+session["role"]+" admission", session, "elapsedMilliseconds", "limitMilliseconds")
     policy = evidence_file("live-access")
     if policy:
         for change in policy["observations"]:

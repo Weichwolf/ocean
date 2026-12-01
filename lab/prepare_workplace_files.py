@@ -101,7 +101,9 @@ def prepare(state):
     netbios = scope.get("netbiosName") or "W" + scope["domain"].split(".")[1].removeprefix("workplace-").upper()
     membership = {"dnsDomain": scope["domain"], "netbiosDomain": netbios, "domainSid": domain_sid,
                   "serverName": hostname, "address": address, "shares": []}
-    node = WORKERS[0]
+    node, container = controllers(state, scope)[writer["dnsName"]]
+    if node not in WORKERS:
+        raise RuntimeError("the directory writer is outside the enrolled workplace file workers")
     ssh(state, node, "sudo sh -s", PACKAGE_SETUP.encode(), timeout=270)
     ssh(state, node, f"sudo ip address del {address}/26 dev work0 2>/dev/null || true; "
         "ip link show workplace-files >/dev/null 2>&1 || sudo ip link add link work0 name workplace-files type macvlan mode bridge; "
@@ -113,8 +115,7 @@ def prepare(state):
     kerberos = (f"[libdefaults]\n default_realm = {realm}\n rdns = false\n dns_lookup_kdc = true\n"
                 f"[domain_realm]\n .{scope['domain']} = {realm}\n {scope['domain']} = {realm}\n"
                 f"[realms]\n {realm} = {{\n" + "".join(f"  kdc = {peer['dnsName']}\n" for peer in scope["controllers"]) + " }\n")
-    controller, container = controllers(state, scope)[writer["dnsName"]]
-    identity = json.loads(directory_exec(state, controller, container, DIRECTORY_IDENTITY, scope["domain"]))
+    identity = json.loads(directory_exec(state, node, container, DIRECTORY_IDENTITY, scope["domain"]))
     if identity["domainSid"] != domain_sid:
         raise RuntimeError("the directory identity does not match the workforce security groups")
     identity.update(domain=scope["domain"], netbios=netbios, machine=hostname, controller=writer["dnsName"],

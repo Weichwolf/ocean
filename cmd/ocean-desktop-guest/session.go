@@ -82,7 +82,7 @@ func startNativeSession(path, account string) bool {
 	stop := append([]string{guestExecutable, "-mode", "end-native"}, target.args()...)
 	stop = append(stop, "-scope-inode", strconv.FormatUint(inode, 10))
 	args := []string{"--quiet", "--collect", "--expand-environment=no", "--unit=ocean-desktop-session-" + target.id,
-		"--property=Type=notify", "--property=TimeoutStartSec=6s", "--property=WatchdogSec=10s",
+		"--property=Type=notify", "--property=TimeoutStartSec=8s", "--property=WatchdogSec=10s",
 		"--property=WatchdogSignal=SIGKILL", "--property=ExecStopPost=" + strings.Join(stop, " "),
 		"--", guestExecutable, "-mode", "watch-native", "-config", path}
 	args = append(args, target.args()...)
@@ -135,7 +135,8 @@ func watchNativeSession(path string, target nativeSession) error {
 		defer stop()
 		return readNativeLease(ctx, client, config.Native.Region, account, config.MachineID)
 	}
-	lease, err := fetch(time.Now().Add(3 * time.Second))
+	const requestTimeout = 5 * time.Second
+	lease, err := fetch(time.Now().Add(requestTimeout))
 	if err != nil {
 		return err
 	}
@@ -155,7 +156,7 @@ func watchNativeSession(path string, target nativeSession) error {
 		if !time.Now().Before(lease.ExpiresAt) {
 			break
 		}
-		next, err := fetch(minDeadline(lease.ExpiresAt, time.Now().Add(3*time.Second)))
+		next, err := fetch(minDeadline(lease.ExpiresAt, time.Now().Add(requestTimeout)))
 		if !time.Now().Before(lease.ExpiresAt) {
 			break
 		}
