@@ -17,7 +17,7 @@ from verify_workplace_tenants import client_join
 PACKAGE_SETUP = r"""set -eu
 apt-get -qq update
 DEBIAN_FRONTEND=noninteractive apt-get -yqq --no-install-recommends install \
-    samba winbind libnss-winbind krb5-user cifs-utils keyutils acl quota
+    samba winbind libnss-winbind adcli krb5-user cifs-utils keyutils acl quota
 apt-get clean
 systemctl disable --now smbd winbind nmbd
 for database in passwd group; do
@@ -38,11 +38,19 @@ identity=$1
 writer=$2
 domain=$3
 machine=$4
+host=$5
 if net ads testjoin -S "$writer" >/dev/null 2>&1; then exit 0; fi
 private=$(mktemp -d /run/ocean-workplace-smb-XXXXXX)
 trap 'rm -r -- "$private"' EXIT
+IFS= read -r password
+# Complete the scoped join before the Samba offline membership API tries
+# to authenticate the machine. An unused pre-staged account is disabled.
+printf '%s\n' "$password" | adcli join --domain "$domain" --domain-controller "$writer" \
+    --login-user "${identity%@*}" --computer-name "$machine" --host-fqdn "$host" \
+    --service-name cifs --host-keytab="$private/member.keytab" --stdin-password
 export KRB5CCNAME="FILE:$private/join"
-kinit "$identity"
+printf '%s\n' "$password" | kinit "$identity"
+unset password
 net offlinejoin provision "domain=$domain" "machine_name=$machine" "dcname=$writer" \
     reuse "savefile=$private/member.odj" --use-kerberos=required --use-krb5-ccache="$KRB5CCNAME"
 kdestroy
@@ -94,8 +102,8 @@ def prepare(state):
         authorization = client_join(state, hostname, handoff, "join")
         request = json.loads(ssh(state, OPERATOR, shlex.join(["cat", handoff])))
         user = authorization["userPrincipalName"].split("@", 1)[0]
-        command = shlex.join(["sudo", "sh", "-c", JOIN, "--", user+"@"+realm, writer["dnsName"], scope["domain"], hostname])
-        ssh(state, node, command, (request["password"] + "\n").encode(), timeout=62)
+        command = shlex.join(["sudo", "sh", "-c", JOIN, "--", user+"@"+realm, writer["dnsName"], scope["domain"], hostname, name])
+        ssh(state, node, command, (request["password"] + "\n").encode(), timeout=75)
         label.write_text(hostname + "\n")
     except Exception as failure:
         try:
