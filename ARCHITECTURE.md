@@ -298,8 +298,11 @@ past reservations or finishing retirement. Geo autoscaling uses recent
 cgroup CPU observations from every active allocation and changes one
 slot at a time. The home farm preserves per-target minimums, quota and
 reserved failover capacity. Missing metrics suspend scaling and loss of
-target authority suspends placement changes. Stateful takeover requires an
-acceptable recovery point and confirmed fencing before ownership moves.
+target authority suspends placement changes. The geo writer authority uses
+a separate quorum and commits an ownership epoch together with its evidence.
+It requires a persistent power interlock for the previous writer, an
+authorized replacement and a recovery point confirmed by both farms within
+the volume's data-loss budget. A minority cannot transfer ownership.
 
 The KVM lab runs four separate three-voter regional quorums and adds a
 compute-only node per farm through first-boot certificate enrollment. The
@@ -311,14 +314,14 @@ quorums, WireGuard gateways and redundant authoritative DNS. Within each
 access farm, the surviving gateway takes over the stable HTTPS address
 after losing one node. The probe exercises customer TLS through that
 handoff, WAN path loss and complete loss of an origin farm. Geo-scaling
-acceptance runs on the same topology. Physical rack provisioning
+acceptance runs on the same topology. Rack provisioning
 adds a trusted hardware inventory, out-of-band management and unattended
-Debian installation to the demonstrated first-boot enrollment path. Physical
-qualification also covers fencing, independent infrastructure failure
-domains and measured performance under load. IPsec compatibility, Functions
+Debian installation to the demonstrated first-boot enrollment path. The
+development lab models separate infrastructure failure domains and measures
+recovery and performance under a declared load. IPsec compatibility, Functions
 ZIP deployment and slots, and monetary Cost Management have separate
 conditional gates.
-See the [objective](objective.md) and the production and conditional gates in
+See the [objective](objective.md) and the development acceptance gates in
 the [acceptance matrix](acceptance.tsv).
 
 ## Implementation map

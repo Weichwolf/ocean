@@ -203,7 +203,27 @@ endpoints. During an injected loss of target authority it requests
 deletion, verifies the absence of new outgoing intents and verifies
 that both workloads still serve. Recovery must remove the ARM resource
 and release quota in both targets. CPU-driven scaling, public ingress
-and physical qualification retain their separate acceptance gates.
+and stateful recovery retain their separate acceptance cases.
+
+### Geo writer authority
+
+Run `FED-08` on the 4x4 KVM lab. The probe runs a dedicated three-voter
+etcd quorum in farms 2, 3 and 4 on a separate TLS-protected coordination
+path. It starts independent `ocean-geo-recovery` API replicas. The runner
+uses mTLS farm identities and signed checkpoint test fixtures. It observes
+the original writer's virtual power-off before issuing the interlock proof.
+
+```sh
+OCEAN_E2E_PROFILE=geo-recovery-authority OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+The authority refuses a missing fence, an expired recovery point, a
+checkpoint without a valid target signature and an unapproved farm. Two
+unavailable members leave the writer unchanged. With a surviving quorum,
+two eligible farms submit competing transfers and exactly one succeeds.
+A replay returns the same epoch and the recovered voter observes the same
+writer. `PROFILE-05` covers the recovered encrypted workload and client I/O.
 
 ### Geo autoscaling
 
@@ -346,7 +366,7 @@ availability. A third guest verifies real DNS, Kerberos and SMB service
 with either virtual host stopped. The [lab guide](../../lab/README.md#fresh-directory-with-packaged-agents)
 describes the package and image inputs.
 
-Record the environment for each run. Production runs use qualified independent physical hosts or sites as required by the selected cases.
+Record the environment for each run. Use independent virtual failure domains on the development platform for cases involving node, network, storage or farm loss.
 
 Select `WORKPLACE-25` for the native SMB member check. The joined Debian
 guest requests personal CIFS tickets and exercises the read-write, read-only,
@@ -457,7 +477,7 @@ the ready workload state, the operation record and the reservation charge.
 Run the discarded-response and controller-restart checks against the
 separate ARM deletion operation.
 
-Report each selected case as `PASS`, `FAIL`, `BLOCKED`, or `SKIP`. Phase-one approval requires a `PASS` for every `required` case in the matrix. Production and enabled compatibility profiles also require their applicable cases to pass. Store or publish run evidence as build artifacts so the release can be verified from the recorded inputs, limits, and results.
+Report each selected case as `PASS`, `FAIL`, `BLOCKED`, or `SKIP`. Phase-one acceptance requires a `PASS` for every `required` case in the matrix and the applicable cases of each enabled profile. Store run evidence with the recorded development environment, limits and results.
 
 ## Run the local suite
 

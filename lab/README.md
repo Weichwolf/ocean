@@ -379,6 +379,28 @@ of those replica percentages and observes the cooldown between changes.
 The ARM response reports `scalingMode`, `desiredReplicas`, `readyReplicas`
 and `reservedStandbys`. [Geo autoscaling protocol](../tests/e2e/protocol.md#geo-autoscaling)
 
+### Geo writer authority
+
+Deploy `ocean-geo-recovery` replicas with one dedicated etcd cluster and a
+store CA used by that cluster. Place the voters across separate virtual
+failure domains on a coordination path that remains reachable when the
+writer farm is down. Configure `listenAddress`, the `tls` listener and its
+dedicated client CA, and the voter HTTPS `etcd.endpoints` with their CA and
+client certificate files. Grant only the authority service access to its
+etcd keys.
+
+Use the `spiffe://ocean/geo-recovery/admin` identity to enroll a scoped
+volume and its allowed farms on `/ocean/recovery/v1/tenants/{tenant}/subscriptions/{subscription}/volumes/{volume}`.
+Each farm has distinct Ed25519 fencing and checkpoint keys. An approved
+farm can read the epoch using its `spiffe://ocean/farms/{farm}` identity.
+The replacement farm submits the signed request to `/transfer` on that
+resource. The fence binds the old assignment and epoch to a persistent
+power interlock. The checkpoint binds both assignments to the identified
+encrypted snapshot, its digest and capture time. Both farms sign the
+checkpoint bytes. Consumers use the committed epoch as their authorization
+input and must still verify the staged data and enforce the writer grant.
+[Authority acceptance protocol](../tests/e2e/protocol.md#geo-writer-authority)
+
 ## Regional management stack
 
 Build the binaries and start a fresh `single-farm-3` lab as shown above. Obtain the [etcd v3.6.17 Linux AMD64 archive](https://github.com/etcd-io/etcd/releases/tag/v3.6.17). The deploy script checks its SHA-256 before installing the binaries. Run the deploy and fault checks locally on the Debian host.

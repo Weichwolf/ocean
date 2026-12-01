@@ -35,6 +35,9 @@ func resilienceSteps(options labOptions) []harness.Step {
 	geoARM := probe("geo-arm-replica-set", options.geo, "OCEAN_E2E_GEO_STATE", "verify_geo_replica_sets.py",
 		[]string{"FED-07"}, []string{"geo-replica-sets.json"})
 	geoARM.LabProfile = "geo-4x4"
+	geoRecovery := probe("geo-recovery-authority", options.geo, "OCEAN_E2E_GEO_STATE", "verify_geo_recovery_authority.py",
+		[]string{"FED-08"}, []string{"geo-recovery-authority.json"})
+	geoRecovery.LabProfile = "geo-4x4"
 	geoAutoscale := probe("geo-autoscale", options.geo, "OCEAN_E2E_GEO_STATE", "verify_geo_autoscale.py",
 		[]string{"PROFILE-06"}, []string{"geo-autoscale.json"}, "--package", options.packageDeb)
 	geoAutoscale.LabProfile = "geo-4x4"
@@ -54,6 +57,7 @@ func resilienceSteps(options labOptions) []harness.Step {
 		geoContinuity,
 		geoPlacement,
 		geoARM,
+		geoRecovery,
 		geoAutoscale,
 	}
 }
