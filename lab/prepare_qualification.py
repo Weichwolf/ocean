@@ -24,9 +24,9 @@ from verify_enrollment import agent_command, wait_ready
 from verify_identity import prepare_client
 
 
-def enroll_workers(state, package):
+def enroll_workers(state, package, *, require_kvm=False):
     tokens = {host: approval(state, host, address=f"10.231.1.{10 + int(host[-2:])}", profile="lab-kvm",
-                             roles=["compute"])[1] for host in WORKERS}
+                             roles=["compute"], require_kvm=require_kvm)[1] for host in WORKERS}
     publish(state, public_ips=[f"198.51.100.{number}" for number in range(20, 30)])
     payload = package.read_bytes()
 
@@ -41,6 +41,9 @@ def enroll_workers(state, package):
         upload(state, host, {"pki/ingress-ca.pem": trust.read_bytes()}, DEST, owner="root")
         upload(state, host, {"config.json": json.dumps(config).encode(), "enrollment.secret": tokens[host].read_bytes()},
                directory, owner="ocean-agent")
+        if require_kvm:
+            ssh(state, host, 'sudo test -c /dev/kvm && sudo usermod -aG kvm ocean-agent && '
+                'sudo systemctl restart "user@$(id -u ocean-agent).service"')
         agent_command(state, host, "systemctl", "--user", "restart", "ocean-agent.service")
         wait_ready(state, host)
 

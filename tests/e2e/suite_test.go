@@ -362,6 +362,12 @@ func selectCases(t *testing.T, profile string, catalog []harness.Case, explicit 
 		available = func(c harness.Case) bool {
 			return slices.Contains([]string{"WORKPLACE-01", "WORKPLACE-02", "WORKPLACE-03"}, c.ID)
 		}
+	case "workplace":
+		available = func(c harness.Case) bool {
+			return slices.Contains([]string{"WORKPLACE-64", "WORKPLACE-65", "WORKPLACE-66", "WORKPLACE-67",
+				"WORKPLACE-68", "WORKPLACE-69", "WORKPLACE-70", "WORKPLACE-71", "WORKPLACE-72",
+				"WORKPLACE-73", "WORKPLACE-74"}, c.ID)
+		}
 	case "managed-directory":
 		available = func(c harness.Case) bool { return c.ID == "WORKPLACE-04" || c.ID == "WORKPLACE-05" }
 	case "vm-worker":
@@ -407,7 +413,7 @@ func selectCases(t *testing.T, profile string, catalog []harness.Case, explicit 
 }
 
 func planSteps(options labOptions) []harness.Step {
-	return slices.Concat(provisioningSteps(options), identitySteps(options), workloadSteps(options), networkSteps(options), resilienceSteps(options), domainJoinSteps(options), virtualMachineSteps(), hostedWorkplaceSteps())
+	return slices.Concat(provisioningSteps(options), identitySteps(options), workloadSteps(options), networkSteps(options), resilienceSteps(options), domainJoinSteps(options), virtualMachineSteps(), hostedWorkplaceSteps(), workplaceSteps(options))
 }
 
 func localPath(root, path string) string {

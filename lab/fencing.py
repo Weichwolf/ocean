@@ -46,8 +46,11 @@ def exact_qemu_process(state, host):
     return matches[0]
 
 
-def sign_terminal_state(state, assignment):
-    host = assignment["hostId"]
+def sign_terminal_states(state, assignments):
+    hosts = {assignment["hostId"] for assignment in assignments}
+    if len(hosts) != 1:
+        raise RuntimeError("one fencing operation must identify exactly one host")
+    host, = hosts
     pid = exact_qemu_process(state, host)
     fd = os.pidfd_open(pid)
     try:
@@ -58,12 +61,21 @@ def sign_terminal_state(state, assignment):
             raise RuntimeError("the fenced QEMU process is still alive")
     finally:
         os.close(fd)
-    proof = {**assignment, "observation": "PoweredOff", "observedAt": datetime.datetime.now(datetime.timezone.utc).isoformat()}
-    payload = json.dumps(proof, separators=(",", ":")).encode()
+    observed = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    signed = []
     with tempfile.TemporaryDirectory(prefix="ocean-fence-attestation-") as temp:
         path = Path(temp) / "attestation.json"
-        path.write_bytes(payload)
         key = state / "storage-pki/lab-fencer.key"
-        signature = subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", path],
-                                   check=True, capture_output=True).stdout
-    return {"attestation": base64.b64encode(payload).decode(), "signature": base64.b64encode(signature).decode()}
+        for assignment in assignments:
+            proof = dict(assignment, observation="PoweredOff", observedAt=observed)
+            payload = json.dumps(proof, separators=(",", ":")).encode()
+            path.write_bytes(payload)
+            signature = subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", path],
+                                       check=True, capture_output=True).stdout
+            signed.append({"attestation": base64.b64encode(payload).decode(), "signature": base64.b64encode(signature).decode()})
+    return signed
+
+
+def sign_terminal_state(state, assignment):
+    proof, = sign_terminal_states(state, [assignment])
+    return proof

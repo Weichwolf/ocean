@@ -796,10 +796,13 @@ def serve(settings):
         runtime = dict(os.environ, KRB5_CONFIG=str(config.parent.parent / "private/krb5.conf"))
         # Native DRS notifications handle steady-state writes. Poll as well so
         # a late join or a disconnected partner catches up without a manual sync.
+        # The first DNS update can race a new replica's DNS listener. Keep the
+        # native authenticated retry outside the update command's 20s timeout.
         process = subprocess.Popen([
             "/usr/sbin/samba", "-F", "--debug-stdout", "-s", str(config),
             "--option=dreplsrv:periodic_startup_interval=5",
             "--option=dreplsrv:periodic_interval=15",
+            "--option=dnsupdate:name interval=30",
         ], stdin=subprocess.DEVNULL, env=runtime)
         workers = []
         if maintain_policy:

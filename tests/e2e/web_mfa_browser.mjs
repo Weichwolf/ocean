@@ -24,6 +24,7 @@ const chrome = spawn("nice", ["-n", "15", "chromium", "--headless", "--no-first-
 });
 
 const pending = new Map();
+const documents = new Map();
 let incoming = "";
 let sequence = 0;
 chrome.stdio[4].setEncoding("utf8").on("data", (chunk) => {
@@ -33,6 +34,9 @@ chrome.stdio[4].setEncoding("utf8").on("data", (chunk) => {
     for (const message of messages) {
         const reply = JSON.parse(message);
         pending.get(reply.id)?.(reply);
+        if (reply.method === "Network.responseReceived" && reply.params.type === "Document") {
+            documents.set(reply.params.response.url, reply.params.response.status);
+        }
     }
 });
 
@@ -64,6 +68,7 @@ try {
     const { targetId } = await send("Target.createTarget", { url: "about:blank" });
     const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
     const tab = (method, params) => send(method, params, sessionId);
+    if (fixture.denySecond) await tab("Network.enable");
     const evaluate = async (expression) => {
         const result = await tab("Runtime.evaluate", { expression, returnByValue: true });
         if (result.exceptionDetails) throw new Error("Chromium could not evaluate the login form");
@@ -101,13 +106,17 @@ try {
     await waitForPage((current) => fromIssuer(current) && current.password, "password");
     await submit("#kc-form-login", { username: fixture.user, password: fixture.password });
     await waitForPage((current) => fromIssuer(current) && current.otp, "one-time password");
+    const untilWindow = 30000 - Date.now() % 30000;
+    if (untilWindow < 2000) await delay(untilWindow + 100);
     await submit("#kc-otp-login-form", { otp: otp() });
     const a = await waitForPage((current) => callback(current, fixture.redirects[0]), "first callback");
     await tab("Page.navigate", { url: fixture.addresses[1] });
-    const b = await waitForPage((current) => callback(current, fixture.redirects[1]), "SSO callback");
+    const b = fixture.denySecond
+        ? await waitForPage((current) => fromIssuer(current) && documents.get(current.url) === 401, "application denial")
+        : await waitForPage((current) => callback(current, fixture.redirects[1]), "SSO callback");
     const { cookies } = await tab("Network.getCookies", { urls: [`${fixture.issuer}/protocol/openid-connect/auth`] });
     const { product } = await send("Browser.getVersion");
-    console.log(JSON.stringify({ redirects: [a.url, b.url], cookies, product }));
+    console.log(JSON.stringify({ redirects: [a.url, fixture.denySecond ? null : b.url], cookies, product }));
 } finally {
     if (chrome.exitCode === null) {
         chrome.kill("SIGTERM");

@@ -304,3 +304,17 @@ WORKPLACE-63	native-support-diagnostic	2.93.0	none	2026-11-01	rest --method get 
 WORKPLACE-63	native-support-revoke	2.93.0	none	2026-11-01	rest --method delete --url {arm}/ocean/tenants/{tenant}/supportGrants/{grant}?api-version=2026-11-01 --skip-authorization-header --headers {nativeTenantBearerHeader} -o json
 WORKPLACE-63	native-support-activity	2.93.0	none	2015-04-01	rest --method get --url {arm}/subscriptions/{subscription}/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&%24filter={resourceTimestampFilter} --skip-authorization-header --headers {nativeTenantBearerHeader} -o json
 PROD-02	qualification-foreign-read	2.93.0	none	2024-05-01-preview+2025-05-01	rest --method get --url {origin}{id}?api-version={version} --skip-authorization-header --headers @{headers} -o json
+WORKPLACE-64	workplace-foreign-group-get	2.93.0	none	2024-11-01	rest --method get --url {resource}?api-version=2024-11-01 --skip-authorization-header --headers @{headers} -o json
+WORKPLACE-65	workplace-foreign-directory-get	2.93.0	none	2026-11-01	rest --method get --url {resource}?api-version=2026-11-01 --skip-authorization-header --headers @{headers} -o json
+WORKPLACE-67	workplace-foreign-vm-get	2.93.0	none	2024-03-01	rest --method get --url {resource}?api-version=2024-03-01 --skip-authorization-header --headers @{headers} -o json
+WORKPLACE-68	workplace-desktop-put	2.93.0	none	2026-11-01	rest --method put --url {arm}{desktopId}?api-version=2026-11-01 --body @{desktopPolicyJson} -o json
+WORKPLACE-68	workplace-foreign-desktop-get	2.93.0	none	2026-11-01	rest --method get --url {resource}?api-version=2026-11-01 --skip-authorization-header --headers @{headers} -o json
+WORKPLACE-69	workplace-web-app-find	2.93.0	none	v1.0	ad app list --filter {filter} -o json
+WORKPLACE-69	workplace-foreign-web-get	2.93.0	none	2026-11-01	rest --method get --url {resource}?api-version=2026-11-01 --skip-authorization-header --headers @{headers} -o json
+WORKPLACE-70	workplace-foreign-smb-get	2.93.0	none	2026-11-01	rest --method get --url {resource}?api-version=2026-11-01 --skip-authorization-header --headers @{headers} -o json
+WORKPLACE-72	workplace-workforce-enabled	2.93.0	none	v1.0	ad user update --id {user_id} --account-enabled {enabled} -o none
+WORKPLACE-74	workplace-cleanup-personal-get	2.93.0	none	2026-11-01	rest --method get --url {resource}?api-version=2026-11-01 --skip-authorization-header --headers @{headers} -o json
+WORKPLACE-74	workplace-cleanup-vm-get	2.93.0	none	2024-03-01	rest --method get --url {resource}?api-version=2024-03-01 --skip-authorization-header --headers @{headers} -o json
+WORKPLACE-74	workplace-cleanup-disk-get	2.93.0	none	2024-03-02	rest --method get --url {resource}?api-version=2024-03-02 --skip-authorization-header --headers @{headers} -o json
+WORKPLACE-74	workplace-cleanup-nic-get	2.93.0	none	2024-05-01	rest --method get --url {resource}?api-version=2024-05-01 --skip-authorization-header --headers @{headers} -o json
+WORKPLACE-74	workplace-cleanup-image-get	2.93.0	none	2024-07-01	rest --method get --url {resource}?api-version=2024-07-01 --skip-authorization-header --headers @{headers} -o json

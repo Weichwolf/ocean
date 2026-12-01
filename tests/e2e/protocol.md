@@ -520,6 +520,123 @@ development acceptance command remains `rack-install`.
 
 ### Workplace profile probes
 
+Use the `workplace` profile with a prepared regional KVM lab and its
+native Keycloak and pinned Azure CLI installation. Prepare the separate
+`lab/profiles/workplace.yaml` topology with `lab/prepare_workplace.py`.
+The regional workload quota is established when the disposable region
+is first prepared so it can schedule the directory and desktop roles.
+
+`WORKPLACE-64`
+creates two tenant registrations and replays both requests. It signs in
+with fresh CLI caches, creates the same resource group name in both
+subscriptions, and verifies the tenant-local properties and foreign
+read denials. Bootstrap must complete within 120 seconds. The phase
+deletes both test groups and produces credential-free result evidence.
+Use disposable region state because onboarding creates live test tenants.
+
+`WORKPLACE-65` creates the working tenant's private subnet and requests
+its immutable Samba directory through ARM. Replay must return the same
+directory identity. Both native controller addresses must be ready
+within 180 seconds. Through the same tenant session, stock Azure CLI
+creates two workforce identities, grants each a separate group, and
+reads both native Samba group SIDs and membership lists. The probe
+retains the private fixture in the isolated operator guest for the
+workplace client scenarios.
+
+`WORKPLACE-66` uses that directory and applies a scoped machine join
+authorization with stock Azure CLI. The separate Debian client joins with
+adcli, closes the authorization through ARM, and reboots. The client
+must keep machine trust and obtain fresh Kerberos tickets for both
+directory users. SSSD must report only each user's assigned workplace
+group. The pass limit for authorization, join, reboot, and role evidence
+is 180 seconds.
+
+`WORKPLACE-67` registers the Windows Server 2025 Core evaluation image
+and checks that the native Windows identity agrees with the regional VM,
+NIC, and disk. ARM provisioning and readback have a 900-second limit.
+From the private Debian client, the encrypted SMB fixture submits a
+scoped machine join and verifies a new Windows boot and a live machine
+secure channel after that boot. The join, reboot, and authorization
+closure have a combined 240-second limit. Initialize the disposable
+Server Core fixture with `lab/prepare_workplace_windows_core.py` using
+the official evaluation ISO. Shut down the base guest after the native
+installation checkpoint. Prepare the Debian desktop image with
+`lab/prepare_workplace_debian_desktop.py`. The VM catalog step pins and
+stages both images on the enrolled KVM workers. Keep both the media and
+all fixture credentials in the private lab state.
+
+`WORKPLACE-68` provisions separate Debian desktop VMs with two group
+assignments and verifies the ARM views, replay, and foreign read
+denials. From the private observer, pinned SSH compares the actual DMI
+UUID and records distinct boot and machine identifiers. Both desktops
+join the same managed domain with scoped authorizations and check their
+secure channel and independently authenticated workforce roles. Set the
+per-VM boot limit to 480 seconds and the per-guest native join limit to
+180 seconds.
+
+`WORKPLACE-69` publishes two exact HTTPS callbacks with separate native
+Samba group policies and confirms the API replays and tenant denials.
+Both Keycloak replicas share the private directory trust and HTTP
+Kerberos service identity. Chromium signs into the Staff Portal and
+Finance Ledger in one Finance MFA session. Support can enter the
+Staff Portal and is denied at the Finance Ledger. The callback client
+checks OAuth state, PKCE, and the signed token and ties its subject to
+the Samba object. Firefox starts with a new employee Kerberos cache,
+acquires the AES service ticket for the HTTPS issuer and completes the
+same signed callback within 45 seconds. Publication must complete
+within 150 seconds and each MFA browser flow within 55 seconds.
+
+`WORKPLACE-70` joins the private Samba member with a scoped machine
+authorization. On the enrolled file worker, the service publishes two
+encrypted RBD shares with one existing staff group each. The Debian
+observer obtains fresh Kerberos tickets and probes the actual SMB3
+data path. Each share has a 120-second publication budget. Each
+personal readback and crossed denial has a 30-second budget. The
+evidence retains the random checkpoint identity and checksum.
+
+`WORKPLACE-71` connects from the joined Debian observer using the native
+FreeRDP client and a pinned XRDP certificate. Each desktop presents
+its own regional admission credential. After a permitted domain login,
+the interactive session writes and reads a checkpoint on its assigned
+personal file share using its active Kerberos cache. The combined
+login and native SMB budget is 18 seconds per allowed session. Crossed
+accounts prove successful directory authentication followed by a
+denied desktop authorization.
+
+`WORKPLACE-72` holds an existing Finance web session, live native
+desktop and kernel SMB file descriptor. It changes the established
+group membership through the existing admin CLI cache, measures the
+first denial of a code to that cookie, the native RDP closure, and
+both the retained SMB descriptor and cached-ticket denial. It restores
+the first change before repeating with account disable. Timers start at
+the CLI write and include its dispatch. The budgets are 20 seconds for
+new web codes, 35 seconds for session closure, and 25 seconds for the
+SMB observations. The probe confirms repeated policy requests and
+restores both directory settings.
+
+`WORKPLACE-73` independently interrupts the replica directory
+controller, the active regional OAuth ingress, the native Samba file
+listener, and an eligible VM worker. A Support OIDC session and client
+SMB reads run throughout. The recovery bound is 25 seconds for directory
+sign-in, 20 seconds for the gateway, 40 seconds for the file service,
+and 180 seconds for the fenced VM and file reconnection. After the
+compute partition, the original disk placement must remain until an
+out-of-band QEMU power-off proves the fence. Sign each affected writer,
+reject a forged signature, and verify the replacement placement and
+acknowledged guest data before admitting RDP again.
+
+`WORKPLACE-74` deletes the desktop assignments, VMs, disks, NICs,
+image registrations and personal share resources through the pinned
+CLI. The combined terminal absence budget is 150 seconds. Inspect the
+multiple workers for released VM mappings and share mounts and clear
+the temporary browser sessions. Keep the disposable directory and
+identity evidence until the lab has been archived.
+
+```sh
+OCEAN_E2E_PROFILE=workplace OCEAN_E2E_STATE="$LAB_STATE" \
+  go test -tags=e2e -count=1 -timeout=90m -v ./tests/e2e -run '^TestAcceptance$'
+```
+
 Select `WORKPLACE-06` explicitly and set `OCEAN_E2E_DIRECTORY_ETCD` to a
 disposable endpoint to verify regional replica and writer fencing,
 acknowledgement, and replacement scheduling. This case uses signed fixture

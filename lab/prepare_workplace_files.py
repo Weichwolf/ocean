@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Join and enroll the native workplace SMB file service."""
+
+import argparse
+import json
+import shlex
+from pathlib import Path
+from uuid import uuid4
+
+from prepare_storage_provider import DEST as AGENT, WORKERS
+from region import DEST, NODES, OPERATOR, ROOT, ssh, upload
+from verify_operations import wait_api
+from verify_workplace_debian import GUEST
+from verify_workplace_tenants import client_join
+
+
+PACKAGE_SETUP = r"""set -eu
+apt-get -qq update
+DEBIAN_FRONTEND=noninteractive apt-get -yqq --no-install-recommends install \
+    samba winbind libnss-winbind krb5-user cifs-utils keyutils acl quota
+apt-get clean
+systemctl disable --now smbd winbind nmbd
+for database in passwd group; do
+    if ! grep -Eq "^$database:.*[[:space:]]winbind([[:space:]]|$)" /etc/nsswitch.conf; then
+        sed -i "/^$database:/s/$/ winbind/" /etc/nsswitch.conf
+    fi
+done
+for name in smbd winbind; do
+    install -d "/etc/systemd/system/$name.service.d"
+    printf '%s\n' '[Service]' 'Nice=10' > "/etc/systemd/system/$name.service.d/70-ocean-workplace.conf"
+done
+systemctl daemon-reload
+"""
+
+JOIN = """set -eu
+umask 077
+identity=$1
+writer=$2
+if net ads testjoin -S "$writer" >/dev/null 2>&1; then exit 0; fi
+private=$(mktemp -d /run/ocean-workplace-smb-XXXXXX)
+trap 'rm -r -- "$private"' EXIT
+export KRB5CCNAME="FILE:$private/join"
+kinit "$identity"
+net ads join -S "$writer" --option="password server=$writer" --no-dns-updates \
+    --use-kerberos=required --use-krb5-ccache="$KRB5CCNAME"
+kdestroy
+unset KRB5CCNAME
+for attempt in $(seq 1 8); do
+    if net ads testjoin -S "$writer" --option="password server=$writer"; then exit 0; fi
+    sleep 2
+done
+exit 1
+"""
+
+
+def prepare(state):
+    evidence = state / "evidence"
+    path = evidence / "workplace-smb-member.json"
+    if path.exists():
+        return json.loads(path.read_text())
+    scope = json.loads((evidence / "workplace-directory.json").read_text())["directory"]
+    label = state / "workplace-smb-bootstrap-name"
+    hostname = label.read_text().strip() if label.exists() else "WFILES" + uuid4().hex[:8].upper()
+    address = "10.84.56.54"
+    name = hostname.lower() + "." + scope["domain"]
+    writer = next(peer for peer in scope["controllers"] if peer["writer"])
+    domain_sid, = {entry["groupSID"].rsplit("-", 1)[0] for entry in scope["accounts"]}
+    netbios = scope.get("netbiosName") or "W" + scope["domain"].split(".")[1].removeprefix("workplace-").upper()
+    membership = {"dnsDomain": scope["domain"], "netbiosDomain": netbios, "domainSid": domain_sid,
+                  "serverName": hostname, "address": address, "shares": []}
+    node = WORKERS[0]
+    ssh(state, node, "sudo sh -s", PACKAGE_SETUP.encode(), timeout=270)
+    ssh(state, node, f"sudo ip address del {address}/26 dev work0 2>/dev/null || true; "
+        "ip link show workplace-files >/dev/null 2>&1 || sudo ip link add link work0 name workplace-files type macvlan mode bridge; "
+        f"sudo ip link set workplace-files up && sudo ip address replace {address}/26 dev workplace-files")
+    resolvers = shlex.join(["sudo", "resolvectl", "dns", "workplace-files", *[peer["privateIPv4"] for peer in scope["controllers"]]])
+    dns_domain = shlex.join(["sudo", "resolvectl", "domain", "workplace-files", "~"+scope["domain"]])
+    ssh(state, node, resolvers + " && " + dns_domain + " && sudo resolvectl default-route workplace-files no")
+    private_dns = "".join(f"{peer['privateIPv4']} {peer['dnsName']}\n" for peer in scope["controllers"])
+    ssh(state, node, "sudo sh -c 'cat >> /etc/hosts'", private_dns.encode())
+    realm = scope["domain"].upper()
+    kerberos = (f"[libdefaults]\n default_realm = {realm}\n rdns = false\n dns_lookup_kdc = true\n"
+                f"[domain_realm]\n .{scope['domain']} = {realm}\n {scope['domain']} = {realm}\n"
+                f"[realms]\n {realm} = {{\n" + "".join(f"  kdc = {peer['dnsName']}\n" for peer in scope["controllers"]) + " }\n")
+    upload(state, node, {"smb-krb5.conf": kerberos.encode(), "smb-member.json": json.dumps(membership).encode(),
+                         "bin/ocean-smb-member": (ROOT / "bin/ocean-smb-member").read_bytes()}, AGENT)
+    ssh(state, node, f"sudo install -m 0644 {AGENT}/smb-krb5.conf /etc/krb5.conf && "
+        f"sudo {AGENT}/bin/ocean-smb-member -config {AGENT}/smb-member.json")
+    handoff = f"/tmp/ocean-workplace-file-join-{uuid4().hex[:10]}.secret"
+    try:
+        authorization = client_join(state, hostname, handoff, "join")
+        request = json.loads(ssh(state, OPERATOR, shlex.join(["cat", handoff])))
+        user = authorization["userPrincipalName"].split("@", 1)[0]
+        command = shlex.join(["sudo", "sh", "-c", JOIN, "--", user+"@"+realm, writer["dnsName"]])
+        ssh(state, node, command, (request["password"] + "\n").encode(), timeout=62)
+        label.write_text(hostname + "\n")
+    except Exception as failure:
+        try:
+            client_join(state, hostname, handoff, "close-join")
+        except Exception as cleanup:
+            failure.add_note(f"closing the scoped SMB machine join also failed: {cleanup}")
+        raise
+    else:
+        client_join(state, hostname, handoff, "close-join")
+    storage = json.loads(ssh(state, node, f"sudo cat {AGENT}/storage.json"))
+    storage["mountRoot"] = "/srv/ocean-smb/volumes"
+    upload(state, node, {"smb-storage.json": json.dumps(storage).encode()}, AGENT)
+    binding = {"tenantId": scope["tenantId"], "subscriptionId": scope["subscriptionId"], "hostId": node, "member": membership}
+    for replica in NODES:
+        configuration = json.loads(ssh(state, replica, f"sudo cat {DEST}/api.json"))
+        configuration["region"]["smbMembers"] = [binding]
+        upload(state, replica, {"api.json": json.dumps(configuration).encode()}, DEST)
+        ssh(state, replica, "sudo systemctl restart ocean-api.service")
+        wait_api(state, replica)
+    ssh(state, node, "sudo systemctl enable --now ocean-smb-agent.service")
+    ssh(state, GUEST, "sudo sh -c 'cat >> /etc/hosts'", f"{address} {name}\n".encode())
+    output = {"server": name, "privateIPv4": address, "host": node, "secureChannel": True}
+    path.write_text(json.dumps(output, indent=2) + "\n")
+    return output
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state", type=Path, required=True)
+    print(json.dumps(prepare(parser.parse_args().state.resolve(strict=True))))
+
+
+if __name__ == "__main__":
+    main()

@@ -166,6 +166,9 @@ def managed_join(database, request, stage):
             restrict_machine_creation(database)
             database.newcomputer(machine)
             computer = principal(database, machine + "$", *COMPUTER_ATTRS)
+            # The supported Kerberos clients need AES machine credentials
+            # available during the first authenticated join handshake.
+            replace(database, computer.dn, **{"msDS-SupportedEncryptionTypes": 24})
             marker = f"Ocean join {request_id} {object_guid(database, computer)}"
             database.newuser(name, request["password"], description=marker)
             user = principal(database, name, "objectSid", "userAccountControl")

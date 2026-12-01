@@ -3,8 +3,13 @@ set -euo pipefail
 umask 077
 IFS= read -r password
 address=$1 share=$2 nonce=$3
+domain=${4:-ad.ocean.test}
+server=${5:-files04.ad.ocean.test}
+kdc=${6:-10.232.1.13}
+user=${7:-smbwriter}
+realm=${domain^^}
 control="/tmp/ocean-smb-revocation-$nonce"
-endpoint="//files04.ad.ocean.test/$share"
+endpoint="//$server/$share"
 cache="/tmp/krb5cc_$(id -u)"
 test ! -e "$cache"
 private=$(mktemp -d)
@@ -22,12 +27,15 @@ cleanup() {
 trap cleanup EXIT
 mkdir "$private/mount"
 export KRB5_CONFIG="$private/krb5.conf" KRB5CCNAME="FILE:$cache" SSSD_KRB5_LOCATOR_DISABLE=1
-printf '%s\n' '[libdefaults]' 'default_realm = AD.OCEAN.TEST' 'dns_lookup_kdc = false' 'dns_uri_lookup = false' \
-    '[realms]' 'AD.OCEAN.TEST = {' 'kdc = 10.232.1.13' '}' > "$KRB5_CONFIG"
-sed 's/10\.232\.1\.13/127.0.0.1:9/' "$KRB5_CONFIG" > "$private/cached-only.conf"
-printf '%s\n' "$password" | kinit smbwriter@AD.OCEAN.TEST
+write_kerberos() {
+    printf '%s\n' '[libdefaults]' "default_realm = $realm" 'dns_lookup_kdc = false' 'dns_uri_lookup = false' \
+        '[realms]' "$realm = {" "kdc = $1" '}'
+}
+write_kerberos "$kdc" > "$KRB5_CONFIG"
+write_kerberos '127.0.0.1:9' > "$private/cached-only.conf"
+printf '%s\n' "$password" | kinit "$user@$realm"
 unset password
-kvno cifs/files04.ad.ocean.test
+kvno "cifs/$server"
 smb=(smbclient "$endpoint" -I "$address" --use-kerberos=required --use-krb5-ccache="$KRB5CCNAME" --client-protection=encrypt -c ls)
 KRB5_CONFIG="$private/cached-only.conf" "${smb[@]}"
 
