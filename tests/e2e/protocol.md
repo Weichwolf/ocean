@@ -459,6 +459,12 @@ the fresh stock CLI user and service principal baseline, including the
 subscription and location reads. The identity fault recovery clocks start
 when their respective fault is injected.
 
+After management quorum returns, the CLI checks that the rejected
+mutation left no resource. It retries the identical resource request
+for up to 20 seconds when ARM reports temporary capacity or service
+unavailability. The probe requires the canary to run and release its
+reservation after deletion within the management quorum phase bounds.
+
 The rolling phase upgrades the Debian agent on each gateway in turn and
 verifies its new boot ID, enrollment health, surviving management,
 workload and fixed-egress paths, and a healthy quorum before continuing.

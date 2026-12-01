@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import time
@@ -66,17 +67,27 @@ def verify(matrix, fixture, image, phase):
         baseline = execute("quorum-container-show")
         if baseline.returncode == 0 or "resourcenotfound" not in baseline.stderr.lower():
             raise RuntimeError("the rejected operation left unexpected container state")
-        created = execute("quorum-container-put")
-        if created.returncode != 0:
-            raise RuntimeError("the same authenticated request did not succeed after quorum recovery")
         try:
+            deadline = time.monotonic() + 20
+            attempts = 0
+            while True:
+                attempts += 1
+                created = execute("quorum-container-put")
+                if created.returncode == 0:
+                    break
+                match = re.search(r"(?m)^(?:Code:\s*|ERROR:\s*\()([A-Za-z][A-Za-z0-9]+)", created.stderr)
+                code = match[1] if match else "unknown ARM error"
+                if code not in ("InsufficientCapacity", "ServiceUnavailable") or time.monotonic() >= deadline:
+                    raise RuntimeError(f"the authenticated replay failed after {attempts} attempts with {code}")
+                time.sleep(1)
             deadline = time.monotonic()+30
             while time.monotonic() < deadline:
                 response = execute("quorum-container-show")
                 if response.returncode == 0:
                     observed = json.loads(response.stdout)["properties"]
                     if observed.get("instanceView", {}).get("state") == "Running":
-                        return {"rejectedOperationLeftNoResource": True, "replayProvisionedRealContainer": True}
+                        return {"rejectedOperationLeftNoResource": True, "replayProvisionedRealContainer": True,
+                                "replayAttempts": attempts}
                 time.sleep(1)
             raise RuntimeError("the post-recovery canary did not become active")
         finally:
