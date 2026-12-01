@@ -28,7 +28,18 @@ def mutate(cache, matrix, account, mode):
     scope = json.loads((cache / "scope.secret").read_text())
     cli = AzureCLI(scope, cache, register=False)
     contract = GroupContract(cli, load_matrix(matrix))
-    call = commands(contract, matrix, "WORKPLACE-10", "WORKPLACE-11", "WORKPLACE-72")
+    dispatch = commands(contract, matrix, "WORKPLACE-10", "WORKPLACE-11", "WORKPLACE-72")
+
+    def call(label, **bindings):
+        deadline = time.monotonic() + 8
+        while True:
+            try:
+                return dispatch(label, **bindings)
+            except RuntimeError as error:
+                if "code TooManyRequests" not in str(error) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.2)
+
     selected = {"group_id": account["groupId"], "user_id": account["userId"]}
     membership = mode in ("remove", "restore")
     if membership:

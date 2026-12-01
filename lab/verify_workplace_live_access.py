@@ -149,8 +149,13 @@ def verify(state):
             for mode, restore in (("remove", "restore"), ("disable", "enable")):
                 try:
                     outcome.append(exercise(state, scope, desktop, files["member"], account, password, mutation, mode, limits, client))
-                finally:
-                    mutation(restore, account)
+                except Exception as failure:
+                    try:
+                        mutation(restore, account)
+                    except Exception as cleanup:
+                        failure.add_note(f"restoring the workforce policy also failed: {cleanup}")
+                    raise
+                mutation(restore, account)
     finally:
         ssh(state, OPERATOR, shlex.join(["rm", "-rf", "--", cache]))
     (evidence / "workplace-live-access.json").write_text(json.dumps({"observations": outcome}, indent=2) + "\n")

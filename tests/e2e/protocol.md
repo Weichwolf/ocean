@@ -635,8 +635,9 @@ both the retained SMB descriptor and cached-ticket denial. It restores
 the first change before repeating with account disable. Timers start at
 the CLI write and include its dispatch. The budgets are 20 seconds for
 new web codes, 35 seconds for session closure, and 25 seconds for the
-SMB observations. The probe confirms repeated policy requests and
-restores both directory settings.
+SMB observations. An explicit Graph throttling response can retry the
+same stock CLI command within those bounds. The probe confirms repeated
+policy requests and restores both directory settings.
 
 `WORKPLACE-73` independently interrupts the replica directory
 controller, the active regional OAuth ingress, the native Samba file
@@ -646,8 +647,8 @@ sign-in, 20 seconds for the gateway, 40 seconds for the file service,
 and 180 seconds for the fenced VM and file reconnection. After the first
 three faults, the CLI releases the completed Server Core fixture and
 its disk to reserve survivor capacity for both active desktops on the
-three-vCPU workers. After the
-compute partition, the original disk placement must remain until an
+three-vCPU workers. After the compute partition, the original disk
+placement must remain until an
 out-of-band QEMU power-off proves the fence. Sign each affected writer,
 reject a forged signature, and verify the replacement placement and
 acknowledged guest data before admitting RDP again.

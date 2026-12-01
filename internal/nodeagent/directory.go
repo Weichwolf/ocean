@@ -244,7 +244,8 @@ func directoryControllerHealth(ctx context.Context, name string) enrollment.Dire
 }
 
 func (j *joinClient) reconcileDirectoryControllers(ctx context.Context, logger *slog.Logger) {
-	ticker := time.NewTicker(3 * time.Second)
+	// Delegated Graph checks arrive here during active desktop lease renewal.
+	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		round, cancel := context.WithTimeout(ctx, 20*time.Second)
