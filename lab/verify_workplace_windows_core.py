@@ -85,7 +85,9 @@ def verify(state):
     if ({(item["userPrincipalName"], item["groupSID"]) for item in observed if item["nativeLogon"]} !=
             {(item["userPrincipalName"], item["groupSID"]) for item in grants}):
         raise RuntimeError("the OS did not return both scoped Windows workforce grants")
-    proof = vm | {"build": after["build"], "bootChanged": True, "machineSecureChannel": True, "sharedDomain": True,
+    media = json.loads((state / "server-core/media.json").read_text())
+    proof = vm | {"build": after["build"], "installationMediaSHA256": media["installationMediaSHA256"],
+                  "bootChanged": True, "machineSecureChannel": True, "sharedDomain": True,
                   "staff": observed, "joinAuthorizationClosed": True, "joinMilliseconds": elapsed,
                   "joinLimitMilliseconds": limits["serverCoreJoinMilliseconds"]}
     (evidence / "workplace-windows-core.json").write_text(json.dumps(proof, indent=2) + "\n")

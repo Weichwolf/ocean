@@ -525,6 +525,26 @@ native Keycloak and pinned Azure CLI installation. Prepare the separate
 `lab/profiles/workplace.yaml` topology with `lab/prepare_workplace.py`.
 The regional workload quota is established when the disposable region
 is first prepared so it can schedule the directory and desktop roles.
+The two compute workers are approved with nested KVM and the lab uses
+three separate Ceph guests. The management quorum and SQL-backed identity
+replicas keep their development failure boundaries.
+
+```sh
+make build
+bin/ocean-lab up -state "$LAB_STATE" -profile lab/profiles/workplace.yaml -image "$DEBIAN_IMAGE"
+nice -n 10 podman build -t localhost/ocean-directory:workplace packaging/samba
+python3 -B lab/prepare_workplace.py --state "$LAB_STATE" \
+  --etcd "$ETCD_ARCHIVE" --keycloak "$KEYCLOAK_ARCHIVE" --azure-cli "$AZURE_CLI_DEB" \
+  --package "$OCEAN_AGENT_DEB" --samba-image localhost/ocean-directory:workplace
+python3 -B lab/prepare_workplace_windows_core.py --state "$LAB_STATE" --iso "$SERVER_CORE_EVALUATION_ISO"
+python3 -B lab/prepare_workplace_debian_desktop.py --destination "$LAB_STATE/desktop-image" --image "$DEBIAN_IMAGE"
+```
+
+Use a fresh private lab state for the complete timed qualification.
+Create the official Windows evaluation media fixture within that state.
+The source guest powers off after its native installation marker.
+Directory replay timings are labeled separately when a prepared
+development region is used for diagnostics.
 
 `WORKPLACE-64`
 creates two tenant registrations and replays both requests. It signs in
@@ -557,13 +577,10 @@ NIC, and disk. ARM provisioning and readback have a 900-second limit.
 From the private Debian client, the encrypted SMB fixture submits a
 scoped machine join and verifies a new Windows boot and a live machine
 secure channel after that boot. The join, reboot, and authorization
-closure have a combined 240-second limit. Initialize the disposable
-Server Core fixture with `lab/prepare_workplace_windows_core.py` using
-the official evaluation ISO. Shut down the base guest after the native
-installation checkpoint. Prepare the Debian desktop image with
-`lab/prepare_workplace_debian_desktop.py`. The VM catalog step pins and
-stages both images on the enrolled KVM workers. Keep both the media and
-all fixture credentials in the private lab state.
+closure have a combined 240-second limit. After reboot, Windows must
+return the two expected native workforce security group grants. The VM
+catalog step pins and stages both base images on the enrolled KVM
+workers. Keep the media and fixture credentials in the private lab state.
 
 `WORKPLACE-68` provisions separate Debian desktop VMs with two group
 assignments and verifies the ARM views, replay, and foreign read
@@ -631,6 +648,10 @@ CLI. The combined terminal absence budget is 150 seconds. Inspect the
 multiple workers for released VM mappings and share mounts and clear
 the temporary browser sessions. Keep the disposable directory and
 identity evidence until the lab has been archived.
+
+The run collects the English Markdown report and the case TSV with
+commands, evidence and verdicts. The cleanup step includes a separate
+Markdown and TSV export of the native timings and predeclared bounds.
 
 ```sh
 OCEAN_E2E_PROFILE=workplace OCEAN_E2E_STATE="$LAB_STATE" \
