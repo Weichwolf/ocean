@@ -36,15 +36,18 @@ JOIN = """set -eu
 umask 077
 identity=$1
 writer=$2
+domain=$3
+machine=$4
 if net ads testjoin -S "$writer" >/dev/null 2>&1; then exit 0; fi
 private=$(mktemp -d /run/ocean-workplace-smb-XXXXXX)
 trap 'rm -r -- "$private"' EXIT
 export KRB5CCNAME="FILE:$private/join"
 kinit "$identity"
-net ads join -S "$writer" --option="password server=$writer" --no-dns-updates \
-    --use-kerberos=required --use-krb5-ccache="$KRB5CCNAME"
+net offlinejoin provision "domain=$domain" "machine_name=$machine" "dcname=$writer" \
+    reuse "savefile=$private/member.odj" --use-kerberos=required --use-krb5-ccache="$KRB5CCNAME"
 kdestroy
 unset KRB5CCNAME
+net offlinejoin requestodj "loadfile=$private/member.odj"
 for attempt in $(seq 1 8); do
     if net ads testjoin -S "$writer" --option="password server=$writer"; then exit 0; fi
     sleep 2
@@ -91,7 +94,7 @@ def prepare(state):
         authorization = client_join(state, hostname, handoff, "join")
         request = json.loads(ssh(state, OPERATOR, shlex.join(["cat", handoff])))
         user = authorization["userPrincipalName"].split("@", 1)[0]
-        command = shlex.join(["sudo", "sh", "-c", JOIN, "--", user+"@"+realm, writer["dnsName"]])
+        command = shlex.join(["sudo", "sh", "-c", JOIN, "--", user+"@"+realm, writer["dnsName"], scope["domain"], hostname])
         ssh(state, node, command, (request["password"] + "\n").encode(), timeout=62)
         label.write_text(hostname + "\n")
     except Exception as failure:
