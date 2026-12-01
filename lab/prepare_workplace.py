@@ -20,7 +20,7 @@ def prepare(state, etcd, keycloak, azure_cli, package, image):
     def storage():
         for node in STORAGE_NODES:
             eventually(lambda: ssh(state, node, "cloud-init status --wait", timeout=25), 100)
-        prepare_ceph(state, True)
+        prepare_ceph(state, True, install_timeout=420)
 
     def client():
         guest = "farm-1-node-04"
