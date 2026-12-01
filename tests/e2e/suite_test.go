@@ -33,6 +33,7 @@ type labOptions struct {
 	packageDeb  string
 	backup      string
 	phaseOne    bool
+	rackSite    bool
 }
 
 func TestAcceptanceMatrix(t *testing.T) {
@@ -264,6 +265,7 @@ func configureLab(root, profile string) labOptions {
 		sambaImage: os.Getenv("OCEAN_E2E_SAMBA_IMAGE"),
 		adcliImage: os.Getenv("OCEAN_E2E_ADCLI_IMAGE"),
 		phaseOne:   profile == "phase-one",
+		rackSite:   profile == "rack-site",
 	}
 	switch profile {
 	case "geo-4x3", "geo-4x4":
@@ -295,6 +297,12 @@ func selectCases(t *testing.T, profile string, catalog []harness.Case, explicit 
 		available = func(c harness.Case) bool { return slices.Contains(small, c.ID) }
 	case "scale-16":
 		available = func(c harness.Case) bool { return c.ID == "LAB-02" }
+	case "rack-inventory":
+		available = func(c harness.Case) bool { return c.ID == "RACK-01" }
+	case "rack-install":
+		available = func(c harness.Case) bool { return c.ID == "RACK-01" || c.ID == "RACK-02" || c.ID == "PROD-03" }
+	case "rack-site":
+		available = func(c harness.Case) bool { return c.ID == "PROD-03" }
 	case "geo-4x3":
 		available = func(c harness.Case) bool { return c.ID == "FED-05" }
 	case "geo-4x4":

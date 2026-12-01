@@ -317,6 +317,13 @@ handoff, WAN path loss and complete loss of an origin farm. Geo-scaling
 acceptance runs on the same topology. Rack provisioning
 adds a trusted hardware inventory, out-of-band management and unattended
 Debian installation to the demonstrated first-boot enrollment path. The
+[rack inventory preflight](lab/README.md#rack-inventory-preflight) checks
+signed approvals against a site's Redfish BMCs and Ironic boot configuration
+before commissioning. Regional controllers reserve management addresses
+in etcd and publish management names to the site's private DNS primary.
+The site Ironic service commissions the approved node, installs a pinned
+Debian disk image, and supplies an authenticated ConfigDrive. The region
+releases mTLS enrollment only for the matching active installation. The
 development lab models separate infrastructure failure domains and measures
 recovery and performance under a declared load. IPsec compatibility, Functions
 ZIP deployment and slots, and monetary Cost Management have separate

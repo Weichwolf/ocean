@@ -290,6 +290,50 @@ prepared regional lab. The latter records the pinned CLI version, measured
 source quantities, rate schedule, typed cost results and isolation outcomes.
 [Cost Management lab guide](../../lab/README.md#cost-management)
 
+### Rack inventory and DNS
+
+Install BIND 9 and `bind9-dnsutils`, then run the `rack-inventory` profile
+with `OCEAN_E2E_ETCD_ENDPOINTS` and `OCEAN_E2E_ETCD_PKI` pointing to a
+disposable store. Set `OCEAN_E2E_RACK_BIND_BINARY` if `named` is outside
+the command path.
+
+```sh
+OCEAN_E2E_PROFILE=rack-inventory go test -tags=e2e -count=1 ./tests/e2e -run '^TestAcceptance$'
+```
+
+The probe starts an isolated authoritative primary on an unprivileged local
+port. It records the address owners, etcd revisions and reconciliation time
+and checks A records with an independent DNS client. The Redfish and Ironic
+endpoints are TLS fixtures.
+
+Run `RACK-02` with the same DNS and etcd prerequisites, KVM on an x86-64
+host, ssh, genisoimage, a Debian 13 generic cloud QCOW2 image and the built
+agent package.
+
+```sh
+OCEAN_E2E_RACK_IMAGE="$DEBIAN_IMAGE" OCEAN_E2E_RACK_PACKAGE="$AGENT_DEB" \
+  OCEAN_E2E_PROFILE=rack-install go test -tags=e2e -count=1 ./tests/e2e -run '^TestAcceptance$'
+```
+
+The `rack-install` profile runs both probes and combines their evidence for
+`PROD-03`. The lab captures the ConfigDrive from the approved Ironic request
+and uses it to seed the actual Debian guest. The probe records the early
+enrollment denial, runtime readiness, image and package digests, first
+boot duration, and readiness and certificate recovery after a disk reboot.
+
+Use `rack-site` to observe the same scenario with physical test servers and
+an existing region running its real Redfish and Ironic provisioning flow.
+Set `OCEAN_E2E_RACK_SITE` to a private JSON file containing `regionConfig`,
+`approvedHost`, `rejectedHost`, `sshUser`, `sshKey` and `knownHosts`. Use
+absolute file paths. Prepare both IDs in the signed test inventory and give
+the rejected entry a different serial or UUID from its BMC. Start observing
+before the new server enrolls. The probe checks the BMC, Ironic allocation,
+DNS and host placement, then requests a normal reboot over authenticated
+SSH. Supply pinned test host keys or a trusted site SSH host CA. The
+development acceptance command remains `rack-install`.
+
+### Workplace profile probes
+
 Select `WORKPLACE-06` explicitly and set `OCEAN_E2E_DIRECTORY_ETCD` to a
 disposable endpoint to verify regional replica and writer fencing,
 acknowledgement, and replacement scheduling. This case uses signed fixture

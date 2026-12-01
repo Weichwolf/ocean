@@ -98,7 +98,7 @@ Set up the rack provisioning network, out-of-band management network, and rack p
 2. Use the site's bare-metal provisioning service to commission the machine and check hardware capabilities. Trigger a one-time network boot through Redfish where supported. Boot verified PXE or iPXE artifacts and install Debian and the ocean agent unattended according to the approved profile.
 3. Deliver the enrollment credential through the authenticated installer or an out-of-band channel. After the agent joins and passes qualification, allow placement in its assigned cell and pool. Subsequent boots use the installed system. An explicit reinstallation action authorizes imaging an already enrolled host.
 
-Acceptance includes a rack-to-ready run on the development platform. Use a KVM server, virtual power control, the declared Redfish or commissioning test endpoints, unattended Debian provisioning and the real inventory, agent join and qualification flow. Test the reboot from the provisioned disk as a separate step.
+The rack-to-ready scenario covers power-on, hardware verification, unattended Debian provisioning, authenticated enrollment and reboot from the provisioned disk. The development gate uses KVM power control and Redfish and Ironic protocol fixtures with the real inventory, DNS, Debian and agent qualification flow. The same scenario can observe a rack with its actual BMC and Ironic services.
 
 ## Reliability and trust
 
@@ -108,7 +108,7 @@ Run redundant control-plane, identity, storage, and gateway roles. Maintain inde
 
 Keep every service offered as locally redundant available through loss of one node in its farm. Keep every service offered as geo-redundant available through loss of one farm. Define the client request deadline and permitted retries before testing. During each fault, require every test operation to complete within that policy and record individual attempt failures, connection resets, and latency separately. Reserve enough capacity for the surviving placements. Use active replicas on separate hosts or farms for the HTTP continuity fixture. Qualify single-writer recovery against the declared recovery time, data-loss limits, and fencing policy.
 
-Issue acceptance runs on the development platform. Use separate KVM guests, networks, storage pools and quorums to model independent failure domains. Before a release run, record numerical limits for API and workload latency, supported load, failover and recovery time, acceptable data loss, and telemetry backlog. Use those limits for pass or fail decisions and report the actual topology. Production claims require their own evidence.
+Issue acceptance runs on the development platform with actual services, client programs and workload data paths. Use separate KVM guests, networks, storage pools and quorums to model independent failure domains. Use protocol fixtures for hardware or site services unavailable in development and identify them in the evidence. Before a release run, record numerical limits for API and workload latency, supported load, failover and recovery time, acceptable data loss, and telemetry backlog. Use those limits for pass or fail decisions and report the actual topology. Production claims require their own evidence.
 
 ## Development lab on trixie
 

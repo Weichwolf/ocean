@@ -2667,6 +2667,176 @@ The installer uses the Debian repositories for package dependencies. The seed ca
 
 `ocean-lab up -enrollment-file` accepts a JSON manifest with `hostId`, `origin`, `caFile`, `tokenFile`, and `packageFile`. Build the approval from the same guest inventory before booting. The lab stores the seed with owner-only permissions and reuses the existing seed and disk on a restart. An existing guest rejects a different seed. [NoCloud datasource](https://docs.cloud-init.io/en/latest/reference/datasources/nocloud.html)
 
+### Rack inventory preflight
+
+Run `make build` on the commissioning host and connect it to the site's
+management network. The asset authority signs the exact bytes of an inventory
+file with Ed25519. Supply its detached base64 signature and a separately
+provisioned PEM public key in SubjectPublicKeyInfo format. The signed revision
+must be positive and the current time must be within the signed UTC interval.
+Each entry binds the Ocean host and rack to one Ironic node and Redfish system.
+
+```json
+{
+  "revision": 7,
+  "notBefore": "2026-11-26T10:00:00Z",
+  "expiresAt": "2026-11-26T12:00:00Z",
+  "assets": [{
+    "hostId": "rack-a-host-01",
+    "rack": "rack-a",
+    "ironicNodeId": "5d5814ba-a5b7-4e19-82b0-947312ae49f7",
+    "bmcOrigin": "https://bmc-01.example.net",
+    "redfishSystem": "/redfish/v1/Systems/1",
+    "serial": "OCEAN-ASSET-0001",
+    "systemUuid": "0a9b8c7d-6e5f-4a3b-9210-123456789abc",
+    "bootMac": "02:00:00:10:00:01"
+  }]
+}
+```
+
+Create an owner-only credential file with the BMC reader's `username` and
+`password` JSON fields. The BMC certificate must validate against the site's
+BMC CA and match the signed origin. The preflight reads the Redfish
+ComputerSystem serial and UUID and verifies the selected NIC through that
+system's EthernetInterfaces collection. It checks both the current and
+permanent MAC when the firmware reports both.
+
+Pass the Ironic HTTPS origin, CA bundle, and an owner-only file containing a
+Keystone token that can read the node's driver configuration and ports.
+Ironic must support API version 1.56. The node must use the `redfish` driver
+with explicit HTTPS origin and system path, enabled BMC certificate checks,
+`pxe` or `ipxe` boot, and the `direct` deploy interface. The port inventory
+must expose exactly one PXE-enabled port with the approved MAC. Successful
+output identifies the host, rack, Ironic node, and inventory revision.
+
+```sh
+bin/ocean-rack -inventory /etc/ocean/rack-assets.json \
+  -signature /etc/ocean/rack-assets.sig -public-key /etc/ocean/assets-public.pem \
+  -host rack-a-host-01 -bmc-ca /etc/ocean/bmc-ca.pem \
+  -bmc-credential /run/credentials/ocean-rack/bmc.json \
+  -ironic-origin https://ironic.example.net -ironic-ca /etc/ocean/ironic-ca.pem \
+  -ironic-token /run/credentials/ocean-rack/ironic-token
+```
+
+Run the preflight integration tests with `go test -race ./cmd/ocean-rack`.
+[DMTF Redfish specification](https://redfish.dmtf.org/schemas/v1/DSP0268_2025.2.pdf) · [Ironic Redfish driver](https://docs.openstack.org/ironic/latest/admin/drivers/redfish.html)
+
+### Regional rack inventory and DNS
+
+Enable `region.rackProvisioning` on controller replicas with host enrollment.
+The controllers poll the signed inventory and keep its highest accepted
+revision and digest in regional etcd. The same revision must carry identical
+signed bytes. Removing an entry stops automatic processing for it. An
+existing reservation remains allocated for operator review.
+
+```json
+{
+  "inventoryFile": "/etc/ocean/rack-assets.json",
+  "signatureFile": "/etc/ocean/rack-assets.sig",
+  "publicKeyFile": "/etc/ocean/assets-public.pem",
+  "bmcCAFile": "/etc/ocean/bmc-ca.pem",
+  "ironicOrigin": "https://ironic.example.net",
+  "ironicCAFile": "/etc/ocean/ironic-ca.pem",
+  "ironicTokenFile": "/run/credentials/ocean/ironic-token",
+  "dns": {
+    "server": "10.74.16.53:53",
+    "keyFile": "/run/credentials/ocean/rack-a-dns.key"
+  },
+  "installation": {
+    "enrollmentOrigin": "https://management.ocean.example.net",
+    "enrollmentCAFile": "/etc/ocean/management-ca.pem",
+    "credentialKeyFile": "/run/credentials/ocean/rack-enrollment.key",
+    "debianImageURL": "https://artifacts.example.net/debian-13-ocean.qcow2",
+    "debianImageSHA256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "agentPackageURL": "https://artifacts.example.net/ocean-agent.deb",
+    "agentPackageSHA256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "ironicResourceClass": "ocean-debian",
+    "minimumDiskGiB": 16,
+    "cpuArchitecture": "x86_64"
+  },
+  "racks": {
+    "rack-a": {
+      "bmcCredentialFile": "/run/credentials/ocean/rack-a-bmc.json",
+      "network": "10.74.16.0/24",
+      "firstAddress": "10.74.16.100",
+      "lastAddress": "10.74.16.199",
+      "gateway": "10.74.16.1",
+      "resolvers": ["10.74.16.53", "10.74.16.54"],
+      "dnsZone": "rack-a.ocean.example.net",
+      "profile": "debian-rack",
+      "cell": "cell-1",
+      "pool": "owned",
+      "roles": ["compute"],
+      "minimumCPU": 2,
+      "minimumMemoryMiB": 1024,
+      "requireKVM": true
+    }
+  }
+}
+```
+
+Keep the rack address range exclusive to Ocean and outside other address
+assignment pools. After Redfish and Ironic verification, the controllers
+reserve the host, Ironic node, system UUID, MAC, IPv4 address, and DNS name
+in one quorum transaction. Static host inventory shares the IPv4, MAC, and
+host ID constraints. Use equivalent rack policies on all controllers.
+Address range expansion preserves existing reservations.
+
+Install `bind9-dnsutils` on the controllers. Give their service account an
+owner-only TSIG key file authorized to add A records under the management
+zone. The controllers use `nsupdate` with RFC 2136 prerequisites and
+confirm the A record before recording successful publication. An occupied
+name with different data leaves the host pending. The Ironic token file can
+be replaced independently of the controller process.
+
+### Debian rack installation
+
+The site's asset import prepares matching Ironic nodes and boot ports before
+the servers are installed in the rack. Use a dedicated Ironic resource class
+for Ocean and grant the controller's credentials access to inspect, provide,
+allocate and deploy those nodes. Configure Redfish management and power,
+`redfish` or `agent` inspection, `pxe` or `ipxe` boot, `noop` storage for
+the local disk, and `direct` deployment
+with a verified Ironic Python Agent kernel and ramdisk on the site's
+provisioning network. Leave `force_persistent_boot_device` unset or set it to
+`Default`. Ironic uses temporary network boots for commissioning and
+deployment and sets disk boot at the end of deployment.
+[Ironic boot interfaces](https://docs.openstack.org/ironic/2025.1/admin/interfaces/boot.html) · [Ironic deployment guide](https://docs.openstack.org/ironic/latest/install/standalone/deploy.html)
+
+Replace the sample digests with those of a vetted Debian 13 whole-disk
+cloud image and the Ocean package. The Debian image needs cloud-init
+ConfigDrive support, curl, CA certificates and access to Debian package
+repositories. If the package server uses a private CA, add
+`installation.packageCAFile`. Give all controller replicas equivalent
+installation configurations and the same private `credentialKeyFile`
+containing 32 random bytes in unpadded base64url format.
+
+Ocean commissions the inspected node, submits a single-candidate Ironic
+allocation and pins the Debian image by SHA-256. Ironic receives an
+authenticated ConfigDrive request with the reserved IPv4, gateway and
+resolvers, hostname, agent configuration, and per-installation credential.
+The Ironic Python Agent downloads the exact pinned image over HTTPS.
+The agent bootstrap verifies the package's SHA-256 before installing it.
+Keep the ConfigDrive and deployment channel private through installation.
+The regional store keeps the credential digest. Enrollment becomes
+available when Ironic reports the matching installation active and the
+credential remains within its one-hour validity interval.
+
+The existing enrollment authority checks the agent's local key, address,
+MAC and Debian/runtime report before granting an individual certificate.
+Workloads become eligible after the agent presents that certificate over
+mTLS and publishes qualified capacity. Failed, expired or externally
+reallocated deployments require site intervention. Keep the committed
+deployment record during recovery. Already admitted hosts require an
+explicit reinstallation and identity recovery procedure.
+
+`RACK-01` exercises inventory and DNS. `RACK-02` tests commissioning
+requests against a TLS fixture and boots an actual Debian KVM guest with
+the submitted ConfigDrive. The `rack-install` profile combines these probes
+for `PROD-03` on the development platform. The `rack-site` profile can check
+the same scenario against actual rack hardware and site provisioning services.
+[Rack inventory acceptance protocol](../tests/e2e/protocol.md#rack-inventory-and-dns) · [Debian nsupdate](https://manpages.debian.org/trixie/bind9-dnsutils/nsupdate.1.en.html) · [Acceptance matrix](../acceptance.tsv)
+
 ## Leased host capacity and reservations
 
 An enrolled agent reports its current host capabilities every four seconds over mTLS. The coordinator checks the report against the approved inventory and publishes available capacity with a 15-second regional lease. Each host can declare its own `reserved` CPU and memory in the approval. The default reserves 100 millicores and 128 MiB. Revocation removes the availability key in the same transaction as the identity update.
