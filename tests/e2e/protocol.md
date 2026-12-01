@@ -43,8 +43,8 @@ Keep workload source and runtime configuration beside each Containerfile. Keep l
 | --- | --- |
 | `single-farm-3` | Smoke tests, automatic enrollment, management quorum, and local service checks |
 | `scale-16` | Sixteen small nodes, mixed RAM and CPU profiles, placement, and worker drain |
-| `geo-4x3` | Four independent logical farms and initial WireGuard mesh and federation setup |
-| `geo-4x4` | Enroll one additional node per farm, then exercise node, tunnel, and whole-farm loss |
+| `geo-4x3` | Four independent KVM farms with native WireGuard pairing, routed TLS and origin farm failure |
+| `geo-4x4` | Repeat integrated mesh and service failure checks with four additional enrolled nodes |
 | `farm-pairing` | Exercise authenticated farm pairs, allowed routes and path loss over native WireGuard with four local quorums |
 | `farm-routing` | Exercise BGP and BFD route failover and application traffic on both native WireGuard paths |
 | `geo-ingress` | Exercise both public HTTPS edges with fresh and cached DNS after one origin farm loses both WireGuard paths |
@@ -132,6 +132,22 @@ stops each farm's active management gateway and restores it after measuring
 HTTPS recovery and checking both surviving voters. The evidence includes
 running QEMU topology, trust-root fingerprints, cluster and voter identities,
 worker registration and gateway recovery. [Lab preparation](../../lab/README.md#four-farm-management-and-enrollment)
+
+### Integrated KVM farm mesh
+
+`FED-05` uses the regional KVM quorums and their management operators
+to inspect the exact durable pair records and current path leases. It
+checks 12 routed directions and intercepts rejected pairing offers with
+a mismatched origin network or farm identity. The WAN fault cuts the
+first gateway's underlay in farm 1 and measures time to the first TLS
+response through the surviving BFD-selected route. The complete-farm
+fault powers off all guests in farm 1. Two separate customer networks
+request the same service from their respective HTTPS edges with fresh
+and cached DNS addresses. Probes start before shutdown and log errors
+during shutdown. The recovery interval starts when the final guest
+stops. Surviving farm management, unreachable route
+installation, restored origin health and unchanged pair records have
+separate assertions. [Lab preparation](../../lab/README.md#integrated-kvm-mesh-and-origin-failover)
 
 ### Other profile probes
 

@@ -24,6 +24,7 @@ type labOptions struct {
 	small       string
 	scale       string
 	geo         string
+	geoTopology string
 	domain      string
 	domainImage string
 	ipsec       string
@@ -256,7 +257,7 @@ func configureLab(root, profile string) labOptions {
 	options := labOptions{
 		regional: localPath(root, envOr("OCEAN_E2E_STATE", os.Getenv("LAB_STATE"))),
 		small:    localPath(root, os.Getenv("OCEAN_E2E_SMALL_STATE")), scale: localPath(root, os.Getenv("OCEAN_E2E_SCALE_STATE")),
-		geo:        localPath(root, os.Getenv("OCEAN_E2E_GEO_STATE")),
+		geo: localPath(root, os.Getenv("OCEAN_E2E_GEO_STATE")), geoTopology: "geo-4x4",
 		packageDeb: localPath(root, os.Getenv("OCEAN_E2E_PACKAGE")), backup: localPath(root, os.Getenv("OCEAN_E2E_ETCD_ARCHIVE")),
 		domain: localPath(root, os.Getenv("OCEAN_E2E_DOMAIN_STATE")), domainImage: localPath(root, os.Getenv("OCEAN_E2E_DEBIAN_IMAGE")),
 		ipsec:      localPath(root, os.Getenv("OCEAN_E2E_IPSEC_LAB_STATE")),
@@ -265,6 +266,8 @@ func configureLab(root, profile string) labOptions {
 		phaseOne:   profile == "phase-one",
 	}
 	switch profile {
+	case "geo-4x3", "geo-4x4":
+		options.geoTopology = profile
 	case "single-farm-3":
 		if options.small == "" {
 			options.small = options.regional
@@ -293,7 +296,7 @@ func selectCases(t *testing.T, profile string, catalog []harness.Case, explicit 
 	case "scale-16":
 		available = func(c harness.Case) bool { return c.ID == "LAB-02" }
 	case "geo-4x3", "geo-4x4":
-		available = func(c harness.Case) bool { return c.ID == "PROFILE-04" || c.ID == "PROFILE-06" }
+		available = func(c harness.Case) bool { return c.ID == "PROFILE-04" || c.ID == "PROFILE-06" || c.ID == "FED-05" }
 	case "farm-pairing":
 		available = func(c harness.Case) bool { return c.ID == "FED-01" }
 	case "farm-routing":

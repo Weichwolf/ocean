@@ -31,7 +31,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == '/readyz':
             status, body = (200 if valid else 421), b''
         elif self.path == '/payload?lab=geo':
-            valid = (valid and self.headers.get('X-Forwarded-For') == '192.0.2.100'
+            valid = (valid and self.headers.get('X-Forwarded-For') in sys.argv[6].split(',')
                      and self.headers.get('X-Forwarded-Proto') == 'https'
                      and self.headers.get('X-Forwarded-Host') == sys.argv[5]
                      and self.headers.get('Forwarded') is None)
@@ -59,7 +59,7 @@ def origin(lab, farm, cert):
     pid = lab.clients[farm]
     lab.in_namespace(pid, "ip", "link", "set", "dev", "work0", "mtu", WORKLOAD_MTU)
     return launch_in(lab, pid, f"tls-origin-{farm}", "python3", "-B", "-c", ORIGIN,
-                     origin_ip(farm), cert.with_suffix(".pem"), cert.with_suffix(".key"), farm_name(farm), HOST)
+                     origin_ip(farm), cert.with_suffix(".pem"), cert.with_suffix(".key"), farm_name(farm), HOST, "192.0.2.100")
 
 
 def origin_ip(farm):
@@ -108,6 +108,12 @@ def start_edge(lab, farm, address, origins, certificate):
     rejected = subprocess.run([renderer, "-config", invalid_spec], capture_output=True, text=True, check=False, timeout=5)
     if rejected.returncode != 1 or "outside its approved routes" not in rejected.stderr:
         raise RuntimeError("the geo ingress renderer accepted an origin outside its approved routing policy")
+    invalid_source = json.loads(spec.read_text())
+    invalid_source["sourceIPv4"] = origin_ip(1)
+    invalid_spec.write_text(json.dumps(invalid_source))
+    rejected = subprocess.run([renderer, "-config", invalid_spec], capture_output=True, text=True, check=False, timeout=5)
+    if rejected.returncode != 1 or "outside the access farm's approved routes" not in rejected.stderr:
+        raise RuntimeError("the geo ingress renderer accepted a source address from a different farm")
     launch_in(lab, pid, f"haproxy-{farm}", lab.args.haproxy, "-db", "-f", rendered)
 
 
@@ -218,7 +224,7 @@ def verify(lab):
     return {"failedFarm": "farm-1", "cacheTTLSeconds": 60, "unchangedPublicAddresses": list(cached),
             "authoritativeDNS": list(DNS.values()), "survivingAuthority": DNS[2], "survivingOrigin": "farm-2",
             "clients": measurements, "wrongOriginCertificateRejected": True, "unapprovedOriginRouteRejected": True,
-            "unapprovedHTTPHostRejected": True}
+            "unapprovedSourceAddressRejected": True, "unapprovedHTTPHostRejected": True}
 
 
 def main():

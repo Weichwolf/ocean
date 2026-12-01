@@ -203,6 +203,33 @@ on real WireGuard interfaces. It verifies the selected kernel next hop
 and HTTP responses from separate workload namespaces.
 [Routing acceptance protocol](../tests/e2e/protocol.md#farm-routing)
 
+### Integrated KVM mesh and origin failover
+
+Deploy the four independent regional stacks in `geo-4x3` or complete the
+first-boot expansion to `geo-4x4`. Run `FED-05` on the prepared topology.
+This probe installs Debian BIRD, WireGuard and nftables on the dedicated
+lab guests. The two gateways in each farm use the separate VDE WANs. A
+disposable BGP fabric carries workload routes between those gateways and
+the farm's third node. Gateway forwarding over WireGuard is limited to
+the configured private workload prefixes. Probe DNS discovery and peer
+authentication use a dedicated zone and certificates.
+
+```sh
+OCEAN_E2E_PROFILE=geo-4x4 OCEAN_E2E_CASES=FED-05 OCEAN_E2E_GEO_STATE="$OCEAN_LAB_STATE" \
+  go test -tags=e2e -count=1 -v ./tests/e2e -run '^TestAcceptance$'
+```
+
+Select `geo-4x3` to exercise the same probe before enrollment. Customer
+guests in farms 3 and 4 each use an HTTPS edge on their customer subnet.
+Each edge connects to healthy origins in farms 1 and 2 through the
+private fabric. The test first cuts the preferred WAN at farm 1 and
+checks the backup kernel route with a TLS request. It then powers off
+every guest in farm 1 and checks both customers with both fresh DNS and
+the addresses recorded before the fault. The investigator can compare
+initial and recovered services in `evidence/geo-kvm-mesh.json`. Public
+access-edge address recovery and physical site qualification are covered
+by the declared production profile. [Acceptance protocol](../tests/e2e/protocol.md#integrated-kvm-farm-mesh)
+
 ### Public HTTPS across farms
 
 Place public HTTPS edges in two access failure domains, each with a stable
@@ -222,6 +249,7 @@ its configured readiness path when it can serve the workload.
 jq '.policy as $policy | {
   policy: $policy,
   listen: "192.0.2.13:443",
+  sourceIPv4: "10.246.3.101",
   hostname: "app.example.net",
   certificateFile: "/etc/ocean/tls/app-edge.pem",
   healthPath: "/readyz",
@@ -239,8 +267,10 @@ Run the validated configuration under an independently supervised HAProxy
 service at each edge. Run the renderer and HAProxy as a dedicated service
 user that owns the private PEM bundle with mode `0600`. Grant HAProxy
 `CAP_NET_BIND_SERVICE` when binding port 443. Match the routed private path
-MTU to the smallest tunnel along the path. The renderer checks origin addresses against the
-approved farm prefixes. HAProxy verifies origin TLS and DNS names, selects
+MTU to the smallest tunnel along the path. Set `sourceIPv4` when the edge
+requires an explicit private origin connection address. The renderer
+checks that address and each origin address against its approved prefix.
+HAProxy verifies origin TLS and DNS names, selects
 origins using application health checks, and retries failed connection
 establishment. Applications govern retry semantics after a request is
 delivered. Workloads backing both edges need their own replication and

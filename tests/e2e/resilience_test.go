@@ -19,6 +19,10 @@ func resilienceSteps(options labOptions) []harness.Step {
 	// This probe grows the running topology and owns the gateway stop and restart.
 	geoQuorums.LabState = ""
 	geoQuorums = requireFile(geoQuorums, options.packageDeb, "OCEAN_E2E_PACKAGE")
+	geoMesh := probe("geo-kvm-mesh", options.geo, "OCEAN_E2E_GEO_STATE", "verify_geo_kvm_mesh.py",
+		[]string{"FED-05"}, []string{"geo-kvm-mesh.json"}, "--profile", options.geoTopology)
+	geoMesh.LabProfile = options.geoTopology
+	geoMesh.Timeout = 18 * time.Minute
 	return []harness.Step{
 		regional(options, "local-replicas", "verify_replica_sets.py", []string{"SCALE-01", "HA-01"}, []string{"replica-sets.json"}),
 		regional(options, "partition-and-writer-fence", "verify_storage_mounts.py", []string{"HA-01", "HA-02"},
@@ -30,6 +34,7 @@ func resilienceSteps(options labOptions) []harness.Step {
 		farmPairingStep(options.evidence, true),
 		geoIngressStep(options.evidence),
 		geoQuorums,
+		geoMesh,
 	}
 }
 

@@ -18,10 +18,17 @@ var healthPath = regexp.MustCompile(`^/[a-zA-Z0-9_./-]{0,127}$`)
 
 // GeoHTTPS renders one independently addressed HTTPS edge for approved origins.
 // Origins must serve the public hostname over TLS and report local readiness.
-func GeoHTTPS(listen netip.AddrPort, hostname, certificate, readiness string, origins []GeoHTTPSOrigin) (string, error) {
+func GeoHTTPS(listen netip.AddrPort, source netip.Addr, hostname, certificate, readiness string, origins []GeoHTTPSOrigin) (string, error) {
 	if !listen.Addr().Is4() || !listen.Addr().IsGlobalUnicast() || listen.Port() == 0 ||
 		!validIngressHostname(hostname) || !healthPath.MatchString(readiness) || len(origins) < 2 || len(origins) > 16 {
 		return "", errors.New("geo HTTPS requires one IPv4 listener, a canonical hostname, a health path, and two to sixteen origins")
+	}
+	var bindSource string
+	if source.IsValid() {
+		if !source.Is4() || !source.IsPrivate() || source == listen.Addr() {
+			return "", errors.New("the ingress source must be a separate private IPv4 address")
+		}
+		bindSource = fmt.Sprintf("  source %s\n", source)
 	}
 	var servers strings.Builder
 	seen := make(map[netip.Addr]bool, len(origins))
@@ -48,7 +55,7 @@ defaults
   timeout http-request 5s
   timeout http-keep-alive 5s
 %sbackend workload
-  balance roundrobin
+%s  balance roundrobin
   http-reuse never
   option redispatch 1
   retry-on conn-failure
@@ -56,5 +63,5 @@ defaults
   option httpchk
   http-check send meth GET uri %s ver HTTP/1.1 hdr Host %s
   http-check expect status 200
-%s`, httpsFrontend(listen, certificate, hostname, ""), readiness, hostname, servers.String()), nil
+%s`, httpsFrontend(listen, certificate, hostname, ""), bindSource, readiness, hostname, servers.String()), nil
 }

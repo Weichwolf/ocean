@@ -296,8 +296,10 @@ compute-only node per farm through first-boot certificate enrollment. The
 regional fault probe measures management recovery through a remaining local
 gateway. The network namespace probes exercise native WireGuard pairing,
 routed failover, and HTTPS edges that keep both DNS addresses usable after
-loss of an origin farm. Full service outage and geo-scaling acceptance runs
-on the KVM topologies. Physical rack provisioning
+loss of an origin farm. The integrated KVM probe uses the actual regional
+quorums, WireGuard gateways, DNS and customer endpoints to exercise routed
+TLS through path loss and complete loss of an origin farm. Geo-scaling
+acceptance runs on the same topology. Physical rack provisioning
 adds a trusted hardware inventory, out-of-band management and unattended
 Debian installation to the demonstrated first-boot enrollment path. Physical
 qualification also covers fencing, independent infrastructure failure
