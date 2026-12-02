@@ -1,0 +1,2 @@
+# Wait for the dedicated system user's manager after enabling linger.
+ocean-agent: maintainer-script-calls-systemctl [postinst:27]

@@ -1,0 +1,22 @@
+.TH OCEAN-AGENT 8 "December 2026" "ocean" "System Administration"
+.SH NAME
+ocean-agent \- enroll a Debian node and reconcile its assigned ocean workloads
+.SH SYNOPSIS
+.B ocean-agent
+.RB [ \-config
+.IR file ]
+.SH DESCRIPTION
+The node agent uses its local enrollment configuration to authenticate to the
+regional control plane. It reconciles assigned workloads through rootless
+Podman and serves its readiness endpoint at /readyz.
+.PP
+The packaged systemd user service runs as ocean-agent and reads
+/etc/ocean-agent/config.json. Configure an approved host and its trust
+material before admitting workloads to the node.
+.SH OPTIONS
+.TP
+.BI \-config " file"
+Read the JSON configuration from file.
+.SH SEE ALSO
+.BR ocean-network-agent (8),
+.BR podman (1)

@@ -55,3 +55,6 @@ behavior and records recovery and performance under declared test conditions.
 Run `make build` and `make check` locally. See the
 [architecture](ARCHITECTURE.md), [acceptance matrix](acceptance.tsv), and
 [E2E protocol](tests/e2e/protocol.md) for topology, profile limits, and test commands.
+
+The node agent is licensed under [Apache-2.0](LICENSE). See the
+[Debian release guide](debian/README.source) for package build and acceptance.
