@@ -1,0 +1,19 @@
+Source: ocean-agent
+Section: admin
+Priority: optional
+Maintainer: Weichwolf <56591353+Weichwolf@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), golang-any, python3
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+Homepage: https://github.com/Weichwolf/ocean
+Vcs-Browser: https://github.com/Weichwolf/ocean
+Vcs-Git: https://github.com/Weichwolf/ocean.git
+
+Package: ocean-agent
+Architecture: linux-any
+Depends: ${misc:Depends}, podman, uidmap, passt | slirp4netns, fuse-overlayfs, passwd (>= 1:4.15), systemd, dbus-user-session, iproute2, nftables
+Suggests: haproxy, dnsmasq-base, keepalived, curl, wireguard-tools, strongswan-charon, strongswan-swanctl, iputils-ping, iputils-arping, qemu-system-x86, qemu-utils, ovmf, ceph-common, cryptsetup-bin, samba, winbind, libnss-winbind, acl, quota
+Description: node agent for the ocean cloud platform
+ Enrolls Debian hosts into an ocean region and runs authorized workloads with
+ rootless Podman. Includes the network and telemetry helpers and the systemd
+ units for the supported worker roles.
