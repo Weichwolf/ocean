@@ -18,7 +18,7 @@ runuser -u "$agent" -- mkdir -p "$agent_home/.config/systemd/user/default.target
 runuser -u "$agent" -- ln -sfn /usr/lib/systemd/user/ocean-agent.service \
     "$agent_home/.config/systemd/user/default.target.wants/ocean-agent.service"
 
-if [ -x /usr/sbin/policy-rc.d ] && ! /usr/sbin/policy-rc.d ocean-agent start; then
+if command -v policy-rc.d >/dev/null 2>&1 && ! policy-rc.d ocean-agent start; then
     exit 0
 fi
 if [ -d /run/systemd/system ] && [ "${OCEAN_AGENT_DEFER_START:-0}" != 1 ]; then
@@ -29,8 +29,10 @@ if [ -d /run/systemd/system ] && [ "${OCEAN_AGENT_DEFER_START:-0}" != 1 ]; then
     runuser -u "$agent" -- env XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user restart ocean-agent.service
     systemctl daemon-reload
     for service in ocean-storage-agent ocean-smb-agent ocean-container-network ocean-network-agent ocean-https-agent ocean-wireguard-agent ocean-ipsec-agent ocean-vm-agent; do
-        if [ ! -x /usr/sbin/policy-rc.d ] || /usr/sbin/policy-rc.d "$service" restart; then
-            systemctl try-restart "$service.service"
+        if systemctl is-active --quiet "$service.service"; then
+            deb-systemd-invoke restart "$service.service"
         fi
     done
 fi
+
+#DEBHELPER#

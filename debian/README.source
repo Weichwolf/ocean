@@ -1,0 +1,69 @@
+# Build and qualify the Debian agent release
+
+The Debian 13 amd64 development release contains the node agent, network
+and telemetry helpers, and their systemd units. The existing `make deb-agent`
+target builds the local lab package. Release candidates use the Debian
+source package and debhelper.
+
+## Build the release candidate
+
+From the ocean checkout, prepare the source from the intended Git commit.
+Use the Go version in `go.mod` and install `dpkg-dev` on the staging host.
+
+```sh
+python3 -B packaging/debian/prepare-source.py --commit HEAD --output "$SOURCE_OUT"
+```
+
+The source tarball carries the commit ID and locked Go dependencies. Copy the
+`.dsc` and `.tar.xz` files into a fresh Debian 13 amd64 build VM. Install
+`build-essential debhelper golang-any lintian python3` with APT. Put the exact
+Go toolchain from `go.mod` on PATH. Debian's Go package can provide the
+bootstrap toolchain. The package build uses vendor mode and has downloads
+disabled.
+
+```sh
+dpkg-source -x ocean-agent_*.dsc source
+cd source
+dpkg-buildpackage -us -uc -b
+cd ..
+lintian --fail-on error,warning ./*.dsc ./*.changes
+```
+
+Use the resulting `.deb`, `.dsc`, source archive, `.buildinfo` and `.changes`
+as the release build artifacts. The package installs its Debian copyright
+file and the original notices for vendored code and the Go runtime.
+
+## Run native acceptance
+
+Build the previous baseline from commit `763c8f9` using
+`make deb-agent DEB_VERSION=0.1.0~dev87baseline` in an isolated checkout.
+Keep its artifact as the baseline input. Start a fresh local acceptance
+region with `lab/profiles/identity-ha-4.yaml` and the Debian 13 cloud image.
+Run the lifecycle probe with the release candidate from the clean build.
+
+```sh
+make build
+bin/ocean-lab up -state "$LAB_STATE" -profile lab/profiles/identity-ha-4.yaml -image "$DEBIAN_IMAGE"
+python3 -B lab/verify_agent_release.py --state "$LAB_STATE" \
+  --etcd "$ETCD_ARCHIVE" --keycloak "$KEYCLOAK_ARCHIVE" --azure-cli "$AZURE_CLI_DEB" \
+  --package "$RELEASE_DEB" --baseline "$BASELINE_DEB" --output "$ACCEPTANCE_JSON"
+bin/ocean-lab shutdown -state "$LAB_STATE"
+```
+
+The probe verifies clean APT installation, rootless systemd readiness,
+authenticated enrollment, upgrade under HTTP traffic, reinstall, reboot,
+and removal. It checks the workload address, configuration and host identity.
+An observed upgrade interruption may take at most eight seconds. Record
+`make check` and Lintian results alongside the native acceptance.
+
+## Stage the checked assets
+
+```sh
+python3 -B packaging/debian/stage-release.py --build "$BUILD_OUT" \
+  --acceptance "$ACCEPTANCE_JSON" --output "$RELEASE_OUT"
+(cd "$RELEASE_OUT" && sha256sum -c SHA256SUMS)
+```
+
+Tag the tested commit after its branch is merged. Upload the staged assets to a
+GitHub prerelease and verify the checksum manifest on a fresh download. The
+source bundle retains the Debian filenames referenced by the package metadata.

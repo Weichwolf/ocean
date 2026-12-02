@@ -1,0 +1,22 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: ocean
+Source: https://github.com/Weichwolf/ocean
+
+Files: *
+Copyright: 2026 ocean contributors
+License: Apache-2.0
+
+Files: vendor/*
+Copyright: The respective upstream authors, as recorded in the vendored
+ copyright and license notices.
+License: vendored-dependencies
+ The applicable terms are in the original license and attribution notices.
+ The binary package installs those files under
+ /usr/share/doc/ocean-agent/third-party/vendor.
+
+License: Apache-2.0
+ On Debian systems the full text is available at
+ /usr/share/common-licenses/Apache-2.0.
+ .
+ The Go runtime and standard library notices applicable to the compiled
+ binaries are included under /usr/share/doc/ocean-agent/third-party/go.

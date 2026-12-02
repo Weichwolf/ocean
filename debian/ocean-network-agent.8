@@ -1,0 +1,18 @@
+.TH OCEAN-NETWORK-AGENT 8 "December 2026" "ocean" "System Administration"
+.SH NAME
+ocean-network-agent \- apply ocean worker networking and storage assignments
+.SH SYNOPSIS
+.B ocean-network-agent
+.RB [ \-mode
+.IR role ]
+.SH DESCRIPTION
+The packaged systemd services invoke this helper for an authorized worker role.
+It reads role configuration under /etc/ocean-agent and applies assignments
+received from the regional control plane.
+.SH OPTIONS
+.TP
+.BI \-mode " role"
+Select firewall, https, wireguard, ipsec, containers, storage, smb, or vm.
+The default role is firewall. Enable only the services configured for this node.
+.SH SEE ALSO
+.BR ocean-agent (8)

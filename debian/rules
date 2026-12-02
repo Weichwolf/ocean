@@ -1,0 +1,30 @@
+#!/usr/bin/make -f
+
+export CGO_ENABLED = 0
+export GOTOOLCHAIN = local
+export GOPROXY = off
+export GOFLAGS = -mod=vendor
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	test "$$(go env GOVERSION)" = "go$$(sed -n 's/^go //p' go.mod)"
+	mkdir -p debian/build
+	go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o debian/build/ ./cmd/ocean-agent ./cmd/ocean-network-agent ./cmd/ocean-telemetry-relay
+
+override_dh_auto_test:
+	go test -count=1 ./...
+
+override_dh_auto_install:
+	sh packaging/debian/install-agent.sh debian/build/ocean-agent debian/build/ocean-network-agent debian/build/ocean-telemetry-relay debian/ocean-agent
+
+override_dh_installdocs:
+	dh_installdocs
+	python3 packaging/debian/install-notices.py vendor "$$(go env GOROOT)" debian/ocean-agent/usr/share/doc/ocean-agent/third-party
+
+# The shared maintainer scripts manage the dedicated users and the worker units.
+override_dh_installsystemd:
+override_dh_installsystemduser:
+override_dh_dwz:
+override_dh_strip:
